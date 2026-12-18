@@ -15,3 +15,15 @@ assert r["buffs"]["mondo blessing"] == 0 and r["buffs"]["bubble bloat"] == 6.0
 assert r["nectars"]["invigorating"] == 29
 assert parse_report({"title": "[23:01:05] Converting Balloon"}) is None
 print("ok", r)
+
+from report_parser import parse_item_report
+it = parse_item_report({"title": "Item Report - Pine Tree <:pt:5>", "footer": {"text": "Gather Duration: 8m0s"}, "fields": [
+ {"name": "Item", "value": "Blueberry\nSunflower Seed\nRoyal Jelly"},
+ {"name": "Gain", "value": "+59\n+8\n+1"},
+ {"name": "Total", "value": "86.84K\n80.78K\n9.27M"}]})
+assert it["field"] == "Pine Tree" and it["gather_s"] == 480
+assert it["items"][1] == {"item": "Sunflower Seed", "gain": 8, "total": 80780.0}, it
+assert it["items"][2]["total"] == 9.27e6
+it2 = parse_item_report({"title": "Item Report - Pine Tree", "description": "Item Gain Total\nBlueberry +59 86.84K\nRoyal Jelly +1 9.27M"})
+assert len(it2["items"]) == 2
+print("items ok")

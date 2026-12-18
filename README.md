@@ -4,11 +4,12 @@ Watches the channel where Revolution Macro posts, keeps **only** the
 "[HH:MM:SS] Hourly Report" embeds (ignores every other message and screenshot),
 saves each one to a SQLite database, and:
 
+- saves every "Item Report" embed (items gained per gather trip, totals, field, gather duration)
 - alerts if no hourly report arrives for 75 minutes (macro down)
 - alerts when a planter reaches 95%+ (once per fill)
 - alerts when Mondo Blessing is 0x for 3 reports in a row (adjustable, since yours is often 0x)
 - posts a daily summary (total/avg honey, best/worst hour, time spent gathering/converting, missing hours)
-- commands: `!status`, `!summary [hours]`, `!graph [hours]` (PNG chart of honey, nectars, activity), `!export` (sends a CSV you can open in Excel/Sheets)
+- commands: `!status`, `!summary [hours]`, `!graph [hours]` (PNG chart of honey, nectars, activity, items), `!items [hours]` (items gained + totals), `!export` (sends a CSV you can open in Excel/Sheets)
 
 ## 1. Create the bot (Discord Developer Portal)
 1. Go to https://discord.com/developers/applications and click **New Application**. Name it anything.

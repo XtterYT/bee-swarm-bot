@@ -12,7 +12,7 @@ import discord
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from report_parser import is_hourly_report, parse_report
+from report_parser import is_hourly_report, is_item_report, parse_item_report, parse_report
 
 load_dotenv()
 TOKEN = os.environ["DISCORD_TOKEN"]
@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS reports (
   session_current REAL, session_honey REAL, session_seconds INTEGER,
   gathering_s INTEGER, converting_s INTEGER, travelling_s INTEGER, planter_s INTEGER,
   nectars TEXT, planters TEXT, buffs TEXT   -- JSON
+);
+CREATE TABLE IF NOT EXISTS items (
+  message_id INTEGER, item TEXT, received_at TEXT NOT NULL,
+  field TEXT, gather_s INTEGER, gain REAL, total REAL,
+  PRIMARY KEY (message_id, item)
 );
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """)
@@ -92,6 +97,16 @@ async def handle_message(message: discord.Message):
         return
     for embed in message.embeds:
         d = embed.to_dict()
+        if is_item_report(d):
+            ir = parse_item_report(d)
+            if ir:
+                received = datetime.now(timezone.utc).isoformat()
+                db.executemany("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?)",
+                               [(message.id, i["item"], received, ir["field"], ir["gather_s"], i["gain"], i["total"])
+                                for i in ir["items"]])
+                db.commit()
+                log.info("Saved item report: %s, %d items", ir["field"], len(ir["items"]))
+            continue
         if not is_hourly_report(d):
             continue
         r = parse_report(d)
@@ -184,7 +199,36 @@ def summary_text(hours=24):
     mondo = [m for m in mondo if m is not None]
     if mondo:
         lines.append(f"Mondo Blessing 0x in {sum(1 for m in mondo if m == 0)}/{len(mondo)} reports")
+    lines += item_lines(hours)
     return "\n".join(lines)
+
+
+def item_lines(hours):
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    rows = db.execute("SELECT item, SUM(gain) g FROM items WHERE received_at>=? GROUP BY item ORDER BY g DESC", (since,)).fetchall()
+    if not rows:
+        return []
+    trips = db.execute("SELECT COUNT(DISTINCT message_id) n, AVG(gather_s) a FROM items WHERE received_at>=?", (since,)).fetchone()
+    out = [f"🎒 **Items gained** ({trips['n']} gather trips, avg {trips['a'] / 60:.1f}m each)"] if trips["a"] else [f"🎒 **Items gained** ({trips['n']} gather trips)"]
+    out.append(", ".join(f"{r['item']} +{fmt(r['g'])}" for r in rows))
+    fields = db.execute("SELECT field, COUNT(DISTINCT message_id) n FROM items WHERE received_at>=? GROUP BY field ORDER BY n DESC", (since,)).fetchall()
+    out.append("Trips per field: " + ", ".join(f"{r['field']} {r['n']}" for r in fields))
+    return out
+
+
+@bot.command(name="items")
+async def items_cmd(ctx, hours: int = 24):
+    """!items [hours] - items gained and current totals."""
+    hours = max(1, min(hours, 720))
+    lines = item_lines(hours)
+    if not lines:
+        return await ctx.send(f"No item reports in the last {hours}h.")
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    rows = db.execute("""SELECT i.item, SUM(i.gain) g, (SELECT total FROM items x WHERE x.item=i.item
+                         ORDER BY x.received_at DESC LIMIT 1) t FROM items i WHERE i.received_at>=?
+                         GROUP BY i.item ORDER BY g DESC""", (since,)).fetchall()
+    table = "\n".join(f"{r['item']:<16} +{fmt(r['g']):>8}   total {fmt(r['t'])}" for r in rows)
+    await ctx.send(f"{lines[0]}\n```\n{table}\n```{lines[2]}")
 
 
 @tasks.loop(time=dtime(hour=SUMMARY_HOUR, minute=0, tzinfo=TZ))
@@ -266,6 +310,25 @@ def make_graph(hours):
     return buf.getvalue()
 
 
+def make_items_graph(hours):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    rows = db.execute("SELECT item, SUM(gain) g FROM items WHERE received_at>=? GROUP BY item ORDER BY g", (since,)).fetchall()
+    if not rows:
+        return None
+    fig, ax = plt.subplots(figsize=(8, 0.5 * len(rows) + 1.5), constrained_layout=True)
+    ax.barh([r["item"] for r in rows], [r["g"] for r in rows], color="#4caf50")
+    ax.set_title(f"Items gained, last {hours}h")
+    ax.grid(axis="x", alpha=0.3)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=90)
+    plt.close(fig)
+    return buf.getvalue()
+
+
 @bot.command(name="graph")
 async def graph_cmd(ctx, hours: int = 24):
     """!graph [hours] - honey, nectars and activity chart."""
@@ -274,7 +337,11 @@ async def graph_cmd(ctx, hours: int = 24):
         png = await bot.loop.run_in_executor(None, make_graph, hours)
     if png is None:
         return await ctx.send(f"No reports in the last {hours}h.")
-    await ctx.send(file=discord.File(io.BytesIO(png), filename="beeswarm_graph.png"))
+    files = [discord.File(io.BytesIO(png), filename="beeswarm_graph.png")]
+    ipng = await bot.loop.run_in_executor(None, make_items_graph, hours)
+    if ipng:
+        files.append(discord.File(io.BytesIO(ipng), filename="beeswarm_items.png"))
+    await ctx.send(files=files)
 
 
 @bot.command(name="status")

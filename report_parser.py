@@ -91,3 +91,43 @@ def parse_report(embed: dict):
         "planters": pct_map(fields.get("planters", "")),
         "buffs": buffs,
     }
+
+
+ITEM_TITLE_RE = re.compile(r"Item Report\s*[-\u2013\u2014:]\s*(.+)", re.I)
+
+
+def is_item_report(embed: dict) -> bool:
+    return bool(ITEM_TITLE_RE.search(clean(embed.get("title", ""))))
+
+
+def parse_item_report(embed: dict):
+    """'Item Report - Pine Tree' -> {field, gather_s, items: [{item, gain, total}]} or None."""
+    m = ITEM_TITLE_RE.search(clean(embed.get("title", "")))
+    if not m:
+        return None
+    field = re.sub(r"[^A-Za-z' ]", "", m.group(1)).strip()
+
+    items = []
+    cols = {re.sub(r"[^a-z]", "", clean(f.get("name", "")).lower()): clean(f.get("value", "")).splitlines()
+            for f in embed.get("fields", [])}
+    if "item" in cols and "gain" in cols:
+        names, gains = cols["item"], cols["gain"]
+        totals = cols.get("total", [])
+        for i, name in enumerate(names):
+            gain = re.search(r"[+-]?[\d,.]+\s*[A-Za-z]{0,2}", gains[i]) if i < len(gains) else None
+            items.append({"item": name.strip(),
+                          "gain": parse_number(gain.group(0)) if gain else None,
+                          "total": parse_number(totals[i]) if i < len(totals) else None})
+    else:  # fallback: table written as text lines "Blueberry +59 86.84K"
+        text = clean(embed.get("description", ""))
+        for line in text.splitlines():
+            lm = re.match(r"\s*([A-Za-z][A-Za-z' ]*?)\s+\+?(-?[\d,.]+[A-Za-z]{0,2})\s+([\d,.]+[A-Za-z]{0,2})\s*$", line)
+            if lm and lm.group(1).lower() != "item":
+                items.append({"item": lm.group(1), "gain": parse_number(lm.group(2)),
+                              "total": parse_number(lm.group(3))})
+    if not items:
+        return None
+    footer = clean((embed.get("footer") or {}).get("text", ""))
+    dur = re.search(r"Gather Duration:\s*(.+)", footer, re.I)
+    return {"field": field, "gather_s": parse_duration(dur.group(1)) if dur else None,
+            "items": [i for i in items if i["item"] and i["gain"] is not None]}
