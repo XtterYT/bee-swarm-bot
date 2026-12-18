@@ -131,3 +131,23 @@ def parse_item_report(embed: dict):
     dur = re.search(r"Gather Duration:\s*(.+)", footer, re.I)
     return {"field": field, "gather_s": parse_duration(dur.group(1)) if dur else None,
             "items": [i for i in items if i["item"] and i["gain"] is not None]}
+
+
+CONVERT_RE = re.compile(r"Finished Converting:\s*(\d+):(\d+)", re.I)
+BALLOON_RE = re.compile(r"Balloon Honey:\s*([\d.,]+\s*[A-Za-z]{0,2})", re.I)
+
+
+def parse_balloon_convert(embed: dict):
+    """'[23:01:05] Finished Converting: 00:59' + 'Balloon Honey: 197.4B' -> dict or None."""
+    parts = [embed.get("title", ""), embed.get("description", "")]
+    parts += [f.get("name", "") + " " + f.get("value", "") for f in embed.get("fields", [])]
+    text = clean("\n".join(parts))
+    m, h = CONVERT_RE.search(text), BALLOON_RE.search(text)
+    if not (m and h):
+        return None
+    return {"seconds": int(m.group(1)) * 60 + int(m.group(2)), "honey": parse_number(h.group(1))}
+
+
+def embed_image_url(embed: dict):
+    img = embed.get("image") or {}
+    return img.get("url")

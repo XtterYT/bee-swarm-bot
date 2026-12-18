@@ -1,60 +1,81 @@
-# Beeswarm hourly report bot
+# Beeswarm dashboard
 
-Watches the channel where Revolution Macro posts, keeps **only** the
-"[HH:MM:SS] Hourly Report" embeds (ignores every other message and screenshot),
-saves each one to a SQLite database, and:
+A small program that runs on your Raspberry Pi. It does two things:
 
-- saves every "Item Report" embed (items gained per gather trip, totals, field, gather duration)
-- alerts if no hourly report arrives for 75 minutes (macro down)
-- alerts when a planter reaches 95%+ (once per fill)
-- alerts when Mondo Blessing is 0x for 3 reports in a row (adjustable, since yours is often 0x)
-- posts a daily summary (total/avg honey, best/worst hour, time spent gathering/converting, missing hours)
-- commands: `!status`, `!summary [hours]`, `!graph [hours]` (PNG chart of honey, nectars, activity, items), `!items [hours]` (items gained + totals), `!export` (sends a CSV you can open in Excel/Sheets)
+1. **Collects data.** It sits in your Discord server, quietly reads the Revolution Macro
+   messages (Hourly Report, Item Report, and "Finished Converting ... Balloon Honey"), and saves
+   them in a database file (`beeswarm.db`).
+2. **Serves a website** with three tabs: **Overview**, **My Analytics** and **Graphs**.
+
+Everything Discord shows is all the data it can get. Things only on the Revolution website
+(planters harvested by field, kills, token counts, honey/sec, pollen graph) are not in the
+Discord messages, so they are not on this dashboard.
 
 ## 1. Create the bot (Discord Developer Portal)
-1. Go to https://discord.com/developers/applications and click **New Application**. Name it anything.
-2. Left menu **Bot**. Click **Reset Token**, copy the token (this is your password, don't share it).
-3. On the same page, scroll to **Privileged Gateway Intents** and turn on **Message Content Intent**. Save.
-4. Left menu **OAuth2 > URL Generator**. Tick scope **bot**. Under permissions tick
-   **View Channels, Send Messages, Attach Files, Read Message History**.
-5. Open the generated URL at the bottom and add the bot to your server.
+1. Go to https://discord.com/developers/applications and click **New Application**.
+2. Left menu **Bot**. Click **Reset Token** and copy the token (it's a password; never share it or paste it in chats).
+3. On the same page turn on **Message Content Intent** under *Privileged Gateway Intents*. Save.
+4. **OAuth2 > URL Generator**: tick **bot**, and the permissions **View Channels** and **Read Message History**.
+5. Open the generated link and add the bot to your server (skip if already done).
 
 ## 2. Get the channel ID
-In Discord: Settings > Advanced > turn on **Developer Mode**. Then right-click the
-channel where the macro posts > **Copy Channel ID**.
-
-Want a separate channel for bot commands? Copy its ID the same way and set
-`COMMAND_CHANNEL_ID` in `.env`. Commands (`!status`, `!summary`, `!export`) only work there,
-and alerts and the daily summary are posted there too unless you set `ALERT_CHANNEL_ID`.
-The bot needs View Channel, Send Messages and Attach Files permission in that channel.
+Discord: Settings > Advanced > turn on **Developer Mode**. Right-click the channel the macro posts in > **Copy Channel ID**.
 
 ## 3. Install on the Raspberry Pi
-Copy this folder to the Pi (e.g. `/home/pi/beeswarm-bot`), then:
+Connect to the Pi (SSH or its own terminal), then:
 ```bash
-cd ~/beeswarm-bot
+cd ~
+git clone https://github.com/XtterYT/bee-swarm-bot beeswarm-bot
+cd beeswarm-bot
 python3 -m venv venv
 ./venv/bin/pip install -r requirements.txt
 cp .env.example .env
-nano .env        # paste your token and channel ID, set TIMEZONE, save with Ctrl+O, Enter, Ctrl+X
-./venv/bin/python test_parser.py   # should print "ok"
-./venv/bin/python bot.py           # try it; Ctrl+C to stop
+nano .env     # paste DISCORD_TOKEN and WATCH_CHANNEL_ID, set TIMEZONE. Save: Ctrl+O, Enter, Ctrl+X
+./venv/bin/python test_parser.py     # should end with "balloon ok"
+./venv/bin/python bot.py             # test run. Ctrl+C to stop
 ```
-Python 3.9+ is needed (`python3 --version`).
 
-## 4. Run it forever (systemd)
-Edit `beeswarm-bot.service` if your username/folder is not `pi`, then:
+## 4. Open the website
+Find the Pi's address:
+```bash
+hostname -I
+```
+It prints something like `192.168.1.50`. On any phone or computer **on the same Wi-Fi/network**, open
+`http://192.168.1.50:8080` (use your own address). You can also try `http://raspberrypi.local:8080`
+(use the Pi's hostname).
+
+The site is empty until the macro posts its first Hourly Report; it only sees messages posted after the bot starts.
+
+## 5. Keep it running 24/7 (systemd)
 ```bash
 sudo cp beeswarm-bot.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now beeswarm-bot
-sudo systemctl status beeswarm-bot      # should say "active (running)"
-journalctl -u beeswarm-bot -f           # live logs
+sudo systemctl status beeswarm-bot     # should say "active (running)"
+journalctl -u beeswarm-bot -f          # live log (Ctrl+C to leave)
+```
+The service file assumes user `rpi` and the folder `/home/rpi/beeswarm-bot`. Edit it if yours differ.
+It starts automatically when the Pi boots and restarts if it crashes.
+
+## Updating later
+```bash
+cd ~/beeswarm-bot && git pull && ./venv/bin/pip install -r requirements.txt && sudo systemctl restart beeswarm-bot
 ```
 
-## Notes
-- The bot only sees reports posted **after** it starts. Data lives in `beeswarm.db`
-  (back it up by copying the file). To change thresholds edit `.env` and run
-  `sudo systemctl restart beeswarm-bot`.
-- The parser was written from your screenshot of the embed, not the raw data. If a
-  field comes out empty, run `!status` and send me the output, or a screenshot, and I will adjust it.
-- Honey values are stored as full numbers (1.295T = 1295000000000).
+## Safety / access
+- The site is meant for your **home network only**. Don't forward port 8080 on your router.
+  To see it away from home, install Tailscale on the Pi and your phone (free, https://tailscale.com).
+- To require a password, set `DASHBOARD_PASSWORD=...` in `.env` and restart. (It is basic
+  password protection, fine for a home network.)
+- Backup = copy `beeswarm.db`. Never commit or share `.env`.
+
+## Optional: Discord replies
+By default the bot says nothing in Discord. Set `BOT_REPLIES=true` in `.env` for alerts (macro down
+75 min, planter 95%+, Mondo 0x streak), a daily summary, and the commands `!status`, `!summary`,
+`!items`, `!graph`, `!export` (these work in `COMMAND_CHANNEL_ID`).
+
+## What each page shows
+- **Overview**: total honey, time macroed (estimated: 1h per hourly report), sessions (a new one
+  starts when the session timer resets), balloons, honey/hour, macro status (running if a report arrived in the last 75 min), latest nectars/planters/buffs.
+- **My Analytics**: the same totals for All time / 24h / 7d / 30d, activity split, average nectar levels, items and fruits gained, trips per field, buff averages.
+- **Graphs**: hourly honey (page back through time), activity minutes, nectar levels, buffs over time, items per day, and the macro's own chart image.

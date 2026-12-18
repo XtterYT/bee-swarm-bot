@@ -27,3 +27,9 @@ assert it["items"][2]["total"] == 9.27e6
 it2 = parse_item_report({"title": "Item Report - Pine Tree", "description": "Item Gain Total\nBlueberry +59 86.84K\nRoyal Jelly +1 9.27M"})
 assert len(it2["items"]) == 2
 print("items ok")
+
+from report_parser import parse_balloon_convert
+b = parse_balloon_convert({"title": "[23:01:05] Finished Converting: 00:59", "description": "<:h:1> Balloon Honey: 197.4B"})
+assert b == {"seconds": 59, "honey": 197.4e9}, b
+assert parse_balloon_convert({"title": "[23:01:05] Converting Balloon"}) is None
+print("balloon ok")

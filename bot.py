@@ -9,10 +9,12 @@ from datetime import datetime, timedelta, time as dtime, timezone
 from zoneinfo import ZoneInfo
 
 import discord
+from aiohttp import web
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
-from report_parser import is_hourly_report, is_item_report, parse_item_report, parse_report
+from web import build_app
+from report_parser import embed_image_url, parse_balloon_convert, is_hourly_report, is_item_report, parse_item_report, parse_report
 
 load_dotenv()
 TOKEN = os.environ["DISCORD_TOKEN"]
@@ -25,6 +27,11 @@ PLANTER_ALERT_PCT = int(os.getenv("PLANTER_ALERT_PERCENT", "95"))
 MONDO_ALERT_AFTER = int(os.getenv("MONDO_ZERO_ALERT_AFTER", "3"))  # consecutive reports; 0 = off
 SUMMARY_HOUR = int(os.getenv("DAILY_SUMMARY_HOUR", "9"))
 DB_PATH = os.getenv("DB_PATH", "beeswarm.db")
+# Quiet by default: the bot only collects data and the website shows it.
+# Set BOT_REPLIES=true to bring back Discord alerts, the daily summary and !commands.
+BOT_REPLIES = os.getenv("BOT_REPLIES", "false").lower() in ("1", "true", "yes")
+WEB_PORT = int(os.getenv("WEB_PORT", "8080"))
+DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD") or None
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("beeswarm")
@@ -46,8 +53,18 @@ CREATE TABLE IF NOT EXISTS items (
   field TEXT, gather_s INTEGER, gain REAL, total REAL,
   PRIMARY KEY (message_id, item)
 );
+CREATE TABLE IF NOT EXISTS converts (
+  message_id INTEGER PRIMARY KEY, received_at TEXT NOT NULL, seconds INTEGER, honey REAL
+);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """)
+
+
+try:
+    db.execute("ALTER TABLE reports ADD COLUMN image_url TEXT")  # added for the website
+    db.commit()
+except sqlite3.OperationalError:
+    pass  # column already exists
 
 
 def get_state(key, default=None):
@@ -71,7 +88,9 @@ def fmt(n):
 
 def save_report(msg_id, received, r):
     db.execute(
-        "INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO reports (message_id, received_at, report_time, honey_earned, hourly_average, change_pct,"
+        " session_current, session_honey, session_seconds, gathering_s, converting_s, travelling_s, planter_s,"
+        " nectars, planters, buffs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (msg_id, received.isoformat(), r["report_time"], r["honey_earned"],
          r["hourly_average"], r["change_pct"], r["session_current"], r["session_honey"],
          r["session_seconds"], r["gathering_s"], r["converting_s"], r["travelling_s"],
@@ -87,7 +106,7 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 async def alert(text):
     ch = bot.get_channel(ALERT_CHANNEL)
-    if ch:
+    if ch and BOT_REPLIES:
         await ch.send(text)
     log.warning(text)
 
@@ -107,6 +126,12 @@ async def handle_message(message: discord.Message):
                 db.commit()
                 log.info("Saved item report: %s, %d items", ir["field"], len(ir["items"]))
             continue
+        bc = parse_balloon_convert(d)
+        if bc:
+            db.execute("INSERT OR REPLACE INTO converts VALUES (?,?,?,?)",
+                       (message.id, datetime.now(timezone.utc).isoformat(), bc["seconds"], bc["honey"]))
+            db.commit()
+            continue
         if not is_hourly_report(d):
             continue
         r = parse_report(d)
@@ -115,6 +140,8 @@ async def handle_message(message: discord.Message):
         received = datetime.now(timezone.utc)
         is_new = db.execute("SELECT 1 FROM reports WHERE message_id=?", (message.id,)).fetchone() is None
         save_report(message.id, received, r)
+        db.execute("UPDATE reports SET image_url=? WHERE message_id=?", (embed_image_url(d), message.id))
+        db.commit()
         log.info("Saved hourly report %s (%s)", r["report_time"], fmt(r["honey_earned"]))
         if is_new:
             set_state("downtime_alerted", "0")
@@ -141,9 +168,18 @@ async def check_alerts(r):
         await alert(f"⚠️ Mondo Blessing has been **0x** for {streak} reports in a row.")
 
 
+web_runner = None
+
+
 @bot.event
 async def on_ready():
     log.info("Logged in as %s", bot.user)
+    global web_runner
+    if web_runner is None:
+        web_runner = web.AppRunner(build_app(db, DOWNTIME_MIN, DASHBOARD_PASSWORD))
+        await web_runner.setup()
+        await web.TCPSite(web_runner, "0.0.0.0", WEB_PORT).start()
+        log.info("Dashboard running on port %d", WEB_PORT)
     if not downtime_check.is_running():
         downtime_check.start()
     if not daily_summary.is_running():
@@ -153,7 +189,7 @@ async def on_ready():
 @bot.event
 async def on_message(message):
     await handle_message(message)
-    if message.channel.id == COMMAND_CHANNEL:  # commands only work in the command channel
+    if BOT_REPLIES and message.channel.id == COMMAND_CHANNEL:  # commands only work in the command channel
         await bot.process_commands(message)
 
 
@@ -234,7 +270,7 @@ async def items_cmd(ctx, hours: int = 24):
 @tasks.loop(time=dtime(hour=SUMMARY_HOUR, minute=0, tzinfo=TZ))
 async def daily_summary():
     ch = bot.get_channel(ALERT_CHANNEL)
-    if ch:
+    if ch and BOT_REPLIES:
         await ch.send(summary_text(24))
 
 

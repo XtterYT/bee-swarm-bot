@@ -4,10 +4,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Change "pi" and the folder if yours are different
-User=pi
-WorkingDirectory=/home/pi/beeswarm-bot
-ExecStart=/home/pi/beeswarm-bot/venv/bin/python bot.py
+# Change "rpi" and the folder if yours are different
+User=rpi
+WorkingDirectory=/home/rpi/beeswarm-bot
+ExecStart=/home/rpi/beeswarm-bot/venv/bin/python bot.py
 Restart=always
 RestartSec=10
 

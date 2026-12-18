@@ -1,0 +1,152 @@
+"""Dashboard web server (runs inside the bot process). Serves static/index.html + a JSON API."""
+import base64
+import hmac
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+from aiohttp import web
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ACT = ("gathering_s", "converting_s", "travelling_s", "planter_s")
+
+
+def _j(v):
+    return json.loads(v) if v else {}
+
+
+def _iso(s):
+    return datetime.fromisoformat(s)
+
+
+def _since(days):
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat() if days else "0"
+
+
+def split_sessions(rows):
+    """A new session starts when the session timer goes backwards. Returns list of durations (s)."""
+    out, prev = [], None
+    for r in rows:
+        s = r["session_seconds"] or 0
+        if prev is None or s < prev - 60:
+            out.append(s)
+        else:
+            out[-1] = max(out[-1], s)
+        prev = s
+    return out
+
+
+def build_app(db, downtime_min=75, password=None):
+    def rows_since(table, days, order="received_at"):
+        return db.execute(f"SELECT * FROM {table} WHERE received_at>=? ORDER BY {order}", (_since(days),)).fetchall()
+
+    @web.middleware
+    async def auth(request, handler):
+        if password:
+            ok = False
+            h = request.headers.get("Authorization", "")
+            if h.startswith("Basic "):
+                try:
+                    given = base64.b64decode(h[6:]).decode().split(":", 1)[1]
+                    ok = hmac.compare_digest(given, password)
+                except Exception:
+                    ok = False
+            if not ok:
+                return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="Beeswarm"'})
+        return await handler(request)
+
+    async def index(request):
+        return web.FileResponse(os.path.join(HERE, "static", "index.html"))
+
+    def account_status():
+        last = db.execute("SELECT MAX(received_at) t FROM reports").fetchone()["t"]
+        if not last:
+            return {"status": "waiting", "last_heard_s": None}
+        age = (datetime.now(timezone.utc) - _iso(last)).total_seconds()
+        return {"status": "running" if age < downtime_min * 60 else "stopped", "last_heard_s": int(age)}
+
+    def core_stats(days):
+        rows = rows_since("reports", days)
+        n = len(rows)
+        honey = sum(r["honey_earned"] or 0 for r in rows)
+        act = {k: sum(r[k] or 0 for r in rows) for k in ACT}
+        total_s = n * 3600
+        other = max(0, total_s - sum(act.values()))
+        sess = split_sessions(rows)
+        crashes = 0
+        for a, b in zip(rows, rows[1:]):
+            if (_iso(b["received_at"]) - _iso(a["received_at"])).total_seconds() > downtime_min * 60:
+                crashes += 1
+        bl = db.execute("SELECT COUNT(*) n, COALESCE(SUM(honey),0) h FROM converts WHERE received_at>=?",
+                        (_since(days),)).fetchone()
+        return {
+            "reports": n, "honey": honey,
+            "honey_per_hour": honey / n if n else 0,
+            "time_s": total_s, "activity_s": {**{k[:-2]: v for k, v in act.items()}, "other": other},
+            "sessions": len(sess), "avg_session_s": sum(sess) / len(sess) if sess else 0,
+            "crashes": crashes,
+            "balloons": {"count": bl["n"], "honey": bl["h"], "avg": bl["h"] / bl["n"] if bl["n"] else 0},
+        }
+
+    def items_stats(days):
+        since = _since(days)
+        rows = db.execute("""SELECT item, SUM(gain) gain, (SELECT total FROM items x WHERE x.item=i.item
+                             ORDER BY x.received_at DESC LIMIT 1) total FROM items i
+                             WHERE received_at>=? GROUP BY item ORDER BY gain DESC""", (since,)).fetchall()
+        fields = db.execute("""SELECT field, COUNT(DISTINCT message_id) trips, AVG(gather_s) avg_s FROM items
+                               WHERE received_at>=? GROUP BY field ORDER BY trips DESC""", (since,)).fetchall()
+        return {"items": [dict(r) for r in rows], "fields": [dict(r) for r in fields]}
+
+    def latest():
+        r = db.execute("SELECT * FROM reports ORDER BY received_at DESC LIMIT 1").fetchone()
+        if not r:
+            return None
+        return {"received_at": r["received_at"], "report_time": r["report_time"], "honey": r["honey_earned"],
+                "change_pct": r["change_pct"], "nectars": _j(r["nectars"]), "planters": _j(r["planters"]),
+                "buffs": _j(r["buffs"]), "image_url": r["image_url"], "session_s": r["session_seconds"],
+                "session_current": r["session_current"]}
+
+    async def api_overview(request):
+        d = core_stats(0)
+        return web.json_response({"account": account_status(), "stats": d, "latest": latest(),
+                                  **items_stats(0)})
+
+    async def api_analytics(request):
+        days = int(request.query.get("days", "0"))
+        rows = rows_since("reports", days)
+        nect, buffs = {}, {}
+        for r in rows:
+            for k, v in _j(r["nectars"]).items():
+                nect.setdefault(k, []).append(v)
+            for k, v in _j(r["buffs"]).items():
+                buffs.setdefault(k, []).append(v)
+        avg = lambda xs: sum(xs) / len(xs)
+        best = max(rows, key=lambda r: r["honey_earned"] or 0) if rows else None
+        return web.json_response({
+            "stats": core_stats(days), **items_stats(days),
+            "nectar_avg": {k: avg(v) for k, v in nect.items()},
+            "buff_avg": {k: avg(v) for k, v in buffs.items()},
+            "buff_zero_pct": {k: 100 * sum(1 for x in v if x == 0) / len(v) for k, v in buffs.items()},
+            "best_hour": {"honey": best["honey_earned"], "at": best["received_at"]} if best else None,
+        })
+
+    async def api_graphs(request):
+        hours = max(1, min(int(request.query.get("hours", "24")), 24 * 90))
+        end = request.query.get("end")
+        end_dt = _iso(end) if end else datetime.now(timezone.utc)
+        start_dt = end_dt - timedelta(hours=hours)
+        rows = db.execute("SELECT * FROM reports WHERE received_at>? AND received_at<=? ORDER BY received_at",
+                          (start_dt.isoformat(), end_dt.isoformat())).fetchall()
+        pts = [{"t": r["received_at"], "honey": r["honey_earned"], "gathering": r["gathering_s"],
+                "converting": r["converting_s"], "travelling": r["travelling_s"], "planter": r["planter_s"],
+                "nectars": _j(r["nectars"]), "buffs": _j(r["buffs"]), "planters": _j(r["planters"])} for r in rows]
+        daily = db.execute("""SELECT substr(received_at,1,10) d, SUM(gain) g FROM items
+                              WHERE received_at>? AND received_at<=? GROUP BY d ORDER BY d""",
+                           (start_dt.isoformat(), end_dt.isoformat())).fetchall()
+        return web.json_response({"start": start_dt.isoformat(), "end": end_dt.isoformat(), "points": pts,
+                                  "latest": latest(), "items_daily": [dict(r) for r in daily]})
+
+    app = web.Application(middlewares=[auth])
+    app.add_routes([web.get("/", index), web.get("/api/overview", api_overview),
+                    web.get("/api/analytics", api_analytics), web.get("/api/graphs", api_graphs)])
+    return app

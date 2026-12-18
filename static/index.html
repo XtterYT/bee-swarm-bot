@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beeswarm Dashboard</title>
+<style>
+:root{--bg:#111113;--card:#1d1e21;--line:#2c2d31;--txt:#f2f2f3;--mut:#9a9ca3;--gold:#f5b829;--green:#4ade80;--red:#f87171}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.4 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 60px}
+nav{display:flex;gap:6px;border-bottom:1px solid var(--line);margin-bottom:22px;overflow-x:auto}
+nav button{background:none;border:0;color:var(--mut);padding:12px 16px;font:inherit;font-weight:600;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap}
+nav button.on{color:var(--txt);border-color:var(--gold)}
+h1{font-size:24px;margin:0 0 2px}.sub{color:var(--mut);margin-bottom:18px}
+.grid{display:grid;gap:14px}.g4{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}.g2{grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.lbl{color:var(--mut);font-size:12px;letter-spacing:.05em;text-transform:uppercase;font-weight:600}
+.big{font-size:30px;font-weight:700;margin:4px 0 10px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;color:var(--mut)}.row b{color:var(--txt);font-weight:600}
+.card .row:first-of-type{border-top:0}.split{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
+.pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600;background:#2a2b30}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.up{color:var(--green)}.down{color:var(--red)}
+.bar{height:6px;border-radius:4px;background:#2c2d31;overflow:hidden;margin:4px 0 8px}.bar i{display:block;height:100%}
+.tools{display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.tools button,.tools select{background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font:inherit;cursor:pointer}
+.rings{display:flex;gap:16px;flex-wrap:wrap}.ring{text-align:center;font-size:12px;color:var(--mut)}
+.buffs{display:flex;gap:10px;flex-wrap:wrap}.buff{background:#26272b;border:1px solid var(--line);border-radius:10px;padding:8px 12px;text-align:center;min-width:92px}
+.buff b{display:block;font-size:18px}.buff span{font-size:11px;color:var(--mut)}
+svg text{fill:#8b8d94;font-size:11px}
+.empty{color:var(--mut);padding:30px;text-align:center}
+img.chart{width:100%;border-radius:8px;background:#000}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav>
+  <button data-tab="overview" class="on">Overview</button>
+  <button data-tab="analytics">My Analytics</button>
+  <button data-tab="graphs">Graphs</button>
+</nav>
+<div id="overview"></div>
+<div id="analytics" class="hide"></div>
+<div id="graphs" class="hide"></div>
+</div>
+
+<script>
+const NECTAR = {comforting:'#9ad0ff',motivating:'#c3a3ff',refreshing:'#8dfc9a',satisfying:'#ffc4de',invigorating:'#ff7b6b'};
+const COL = {gathering:'#4ade80',converting:'#f5b829',travelling:'#7aa7c7',planter:'#c084fc',other:'#6b6e75'};
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const title = s => esc(s.replace(/\b\w/g, c => c.toUpperCase()));
+
+function num(n){ if(n==null) return '-'; const a=Math.abs(n);
+  for(const [s,v] of [['Qa',1e15],['T',1e12],['B',1e9],['M',1e6],['K',1e3]]) if(a>=v) return (n/v).toFixed(a/v>=100?0:a/v>=10?1:2).replace(/\.?0+$/,'')+s;
+  return Math.round(n).toString(); }
+function dur(s){ s=Math.round(s||0); const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
+  if(d) return d+'d '+h+'h'; if(h) return h+'h '+m+'m'; if(m) return m+'m'; return s+'s'; }
+function ago(s){ return s==null?'never':dur(s)+' ago'; }
+const card = (inner, cls='') => `<div class="card ${cls}">${inner}</div>`;
+const row = (a,b) => `<div class="row"><span>${a}</span><b>${b}</b></div>`;
+async function get(u){ const r = await fetch(u); if(!r.ok) throw new Error(r.status); return r.json(); }
+
+/* ---------- tiny SVG chart helpers ---------- */
+function chart(points, series, opts={}){
+  // points: [{x:Date,...}], series: [{key,color,fill,stack,label}]
+  const W=900,H=opts.h||240,L=46,R=10,T=10,B=26; if(!points.length) return '<div class="empty">No data in this range yet.</div>';
+  const xs=points.map(p=>+p.x), x0=Math.min(...xs), x1=Math.max(...xs)||x0+1, dx=(x1-x0)||1;
+  let stacked = series.some(s=>s.stack), cum = points.map(()=>0), lines=[];
+  series.forEach(s=>{ const ys=points.map((p,i)=>{ const v=p[s.key]??0; return stacked? (cum[i]+=v) : v; }); lines.push(ys); });
+  const maxY = opts.max || Math.max(1e-9,...lines.flat())*1.1;
+  const X=x=>L+(x-x0)/dx*(W-L-R), Y=v=>T+(1-v/maxY)*(H-T-B);
+  let g='';
+  for(let i=0;i<=4;i++){ const v=maxY*i/4, y=Y(v); g+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#2c2d31"/><text x="${L-6}" y="${y+4}" text-anchor="end">${(opts.fmt||num)(v)}</text>`; }
+  const n=Math.min(6,points.length); for(let i=0;i<n;i++){ const p=points[Math.round(i*(points.length-1)/Math.max(1,n-1))]; const d=new Date(p.x);
+    g+=`<text x="${X(+p.x)}" y="${H-8}" text-anchor="${i===n-1&&n>1?'end':'middle'}">${opts.span>48? (d.getMonth()+1)+'/'+d.getDate() : String(d.getHours()).padStart(2,'0')+':00'}</text>`; }
+  let prev=points.map(()=>0);
+  series.slice().forEach((s,k)=>{ const ys=lines[k];
+    const pts=ys.map((v,i)=>`${X(+points[i].x)},${Y(v)}`).join(' ');
+    if(s.fill||s.stack){ const base=prev.map((v,i)=>`${X(+points[i].x)},${Y(s.stack?v:0)}`).reverse().join(' ');
+      g+=`<polygon points="${pts} ${base}" fill="${s.color}" fill-opacity="${s.stack?.75:.28}"/>`; }
+    g+=`<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash?'stroke-dasharray="4 3"':''}/>`;
+    if(opts.dots) ys.forEach((v,i)=>g+=`<circle cx="${X(+points[i].x)}" cy="${Y(v)}" r="3" fill="${s.color}"><title>${new Date(points[i].x).toLocaleString()}: ${(opts.fmt||num)(v)}</title></circle>`);
+    if(s.stack) prev=ys; });
+  const leg = series.length>1 ? `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px">${series.map(s=>`<span style="color:var(--mut);font-size:12px"><span class="dot" style="background:${s.color}"></span>${esc(s.label||s.key)}</span>`).join('')}</div>`:'';
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">${g}</svg>${leg}`;
+}
+function ring(pct,color){ const r=26,c=2*Math.PI*r;
+  return `<svg width="68" height="68" viewBox="0 0 68 68"><circle cx="34" cy="34" r="${r}" fill="none" stroke="#2c2d31" stroke-width="8"/><circle cx="34" cy="34" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c*pct/100} ${c}" transform="rotate(-90 34 34)"/><text x="34" y="38" text-anchor="middle" style="fill:#f2f2f3;font-size:13px;font-weight:600">${pct}%</text></svg>`; }
+function activityBars(a){ const tot=Object.values(a).reduce((x,y)=>x+y,0)||1;
+  return Object.entries(a).map(([k,v])=>`<div class="row"><span><span class="dot" style="background:${COL[k]}"></span>${title(k)}</span><b>${dur(v)} <span style="color:var(--mut);font-weight:400">(${Math.round(100*v/tot)}%)</span></b></div>`).join(''); }
+function latestPanel(l){
+  if(!l) return card('<div class="empty">Waiting for the first Hourly Report from the macro...</div>');
+  const ch = l.change_pct==null?'':`<div class="${l.change_pct>=0?'up':'down'}">${l.change_pct>=0?'▲':'▼'} ${l.change_pct>0?'+':''}${l.change_pct}% vs last hour</div>`;
+  return `<div class="grid g2" style="grid-template-columns:1fr 1.4fr 1.2fr 1.4fr">
+    ${card(`<div class="lbl">Last hourly report [${esc(l.report_time||'')}]</div><div class="big">${num(l.honey)}</div>${ch}<div class="row" style="margin-top:8px"><span>Session honey</span><b>${num(l.session_current)}</b></div><div class="row"><span>Session time</span><b>${dur(l.session_s)}</b></div>`)}
+    ${card(`<div class="lbl">Nectars</div><div class="rings" style="margin-top:10px">${Object.entries(l.nectars).map(([k,v])=>`<div class="ring">${ring(v,NECTAR[k]||'#aaa')}<br>${title(k)}</div>`).join('')||'-'}</div>`)}
+    ${card(`<div class="lbl">Planters</div>${Object.entries(l.planters).map(([k,v])=>`<div style="margin-top:10px"><div class="row" style="padding:0"><span>${title(k)}</span><b>${v}%</b></div><div class="bar"><i style="width:${Math.min(100,v)}%;background:${v>=95?'var(--green)':'#c4b5fd'}"></i></div></div>`).join('')||'-'}`)}
+    ${card(`<div class="lbl">Buffs</div><div class="buffs" style="margin-top:10px">${Object.entries(l.buffs).map(([k,v])=>`<div class="buff"><b>${v}x</b><span>${title(k)}</span></div>`).join('')||'-'}</div>`)}
+  </div>`; }
+function itemsCard(d, heading='Items & fruits gained'){
+  const rows=d.items||[]; if(!rows.length) return card(`<div class="lbl">${heading}</div><div class="empty">No Item Reports saved yet.</div>`);
+  const mx=Math.max(...rows.map(r=>r.gain||0))||1;
+  return card(`<div class="lbl">${heading}</div><div class="big">${num(rows.reduce((a,r)=>a+(r.gain||0),0))}</div>`+
+    rows.map(r=>`<div><div class="row" style="padding-bottom:0"><span>${esc(r.item)}</span><b>+${num(r.gain)} <span style="color:var(--mut);font-weight:400">· total ${num(r.total)}</span></b></div><div class="bar"><i style="width:${100*r.gain/mx}%;background:var(--gold)"></i></div></div>`).join('')); }
+
+/* ---------- tabs ---------- */
+async function overview(){
+  const d = await get('/api/overview'), s=d.stats, a=s.activity_s, tot=Object.values(a).reduce((x,y)=>x+y,0)||1;
+  const st=d.account, col={running:'#4ade80',stopped:'#f5b829',waiting:'#9a9ca3'}[st.status];
+  const hr=new Date().getHours(), greet=hr<12?'Good morning':hr<18?'Good afternoon':'Good evening';
+  const pc=k=>Math.round(100*a[k]/tot)+'%';
+  $('#overview').innerHTML = `<h1>${greet}</h1><div class="sub">Your macro activity and connection status.</div>
+  <div class="grid g4">
+    ${card(`<div class="lbl">Total honey</div><div class="big">${num(s.honey)}</div><div class="split">${row('From balloons',num(s.balloons.honey))}${row('Avg honey per balloon',num(s.balloons.avg))}${row('Balloons converted',s.balloons.count)}</div>`)}
+    ${card(`<div class="lbl">Time macroed</div><div class="big">${dur(s.time_s)}</div><div class="split">${row('Gathering',pc('gathering'))}${row('Planters',pc('planter'))}${row('Converting',pc('converting'))}${row('Travel / other',Math.round(100*(a.travelling+a.other)/tot)+'%')}</div>`)}
+    ${card(`<div class="lbl">Sessions</div><div class="big">${s.sessions}</div><div class="split">${row('Average session',dur(s.avg_session_s))}${row('Hourly reports',s.reports)}${row('Gaps / crashes',s.crashes)}</div>`)}
+    ${card(`<div class="lbl">Honey / hour</div><div class="big">${num(s.honey_per_hour)}</div><div class="split">${row('Items gained',num((d.items||[]).reduce((x,r)=>x+(r.gain||0),0)))}${row('Gather trips',(d.fields||[]).reduce((x,r)=>x+r.trips,0))}</div>`)}
+  </div>
+  <div class="card" style="margin-top:14px"><div class="lbl" style="font-size:15px;color:var(--txt);text-transform:none">Account status</div>
+    <div class="row" style="margin-top:10px;align-items:center"><b>Revolution Macro</b><span><span class="pill"><span class="dot" style="background:${col}"></span>${st.status[0].toUpperCase()+st.status.slice(1)}</span> &nbsp; Last heard ${ago(st.last_heard_s)}</span></div></div>
+  <div style="height:14px"></div>${latestPanel(d.latest)}`;
+}
+
+async function analytics(days=null){
+  days = days ?? (+(localStorage.adays||0)); localStorage.adays=days;
+  const d = await get('/api/analytics?days='+days), s=d.stats, a=s.activity_s;
+  const sel=`<div class="tools"><select id="adays">${[[0,'All time'],[1,'Last 24h'],[7,'Last 7 days'],[30,'Last 30 days']].map(([v,t])=>`<option value="${v}" ${v==days?'selected':''}>${t}</option>`).join('')}</select></div>`;
+  $('#analytics').innerHTML = sel + `
+  <div class="grid g4">
+    ${card(`<div class="lbl">Honey</div><div class="big">${num(s.honey)}</div>`)}
+    ${card(`<div class="lbl">Honey / hour</div><div class="big">${num(s.honey_per_hour)}</div>`)}
+    ${card(`<div class="lbl">Active time</div><div class="big">${dur(s.time_s)}</div>`)}
+    ${card(`<div class="lbl">Sessions</div><div class="big">${s.sessions}</div>`)}
+  </div><div style="height:14px"></div>
+  <div class="grid g2">
+    ${card(`<div class="lbl">Honeymaking</div><div class="big">${num(s.honey)}</div>
+      ${row('Balloon honey',num(s.balloons.honey))}${row('Balloons converted',s.balloons.count)}${row('Honey / balloon',num(s.balloons.avg))}
+      <div class="split">${activityBars(a)}</div>${d.best_hour?`<div class="split">${row('Best hour',num(d.best_hour.honey)+' on '+new Date(d.best_hour.at).toLocaleDateString())}</div>`:''}`)}
+    ${card(`<div class="lbl">Nectar (average level)</div><div style="margin-top:10px">${Object.entries(d.nectar_avg).map(([k,v])=>`<div class="row" style="padding-bottom:0"><span><span class="dot" style="background:${NECTAR[k]||'#aaa'}"></span>${title(k)}</span><b>${Math.round(v)}%</b></div><div class="bar"><i style="width:${v}%;background:${NECTAR[k]||'#aaa'}"></i></div>`).join('')||'<div class="empty">No data yet</div>'}</div>`)}
+    ${itemsCard(d)}
+    ${card(`<div class="lbl">Gather trips by field</div><div style="margin-top:10px">${(d.fields||[]).map(f=>row(esc(f.field),f.trips+' trips · avg '+dur(f.avg_s))).join('')||'<div class="empty">No Item Reports saved yet.</div>'}</div>
+      <div class="split lbl" style="margin-top:14px">Buffs (avg multiplier · % of hours at 0x)</div>${Object.entries(d.buff_avg).map(([k,v])=>row(title(k),v.toFixed(2)+'x · '+Math.round(d.buff_zero_pct[k])+'%')).join('')}`)}
+  </div>`;
+  $('#adays').onchange = e => analytics(+e.target.value);
+}
+
+let gHours=24, gEnd=null;
+async function graphs(){
+  const q = `/api/graphs?hours=${gHours}`+(gEnd?`&end=${encodeURIComponent(gEnd)}`:'');
+  const d = await get(q), P=d.points.map(p=>({x:new Date(p.t),...p,gm:p.gathering/60,cm:p.converting/60,tm:p.travelling/60,pm:p.planter/60,...Object.fromEntries(Object.entries(p.nectars).map(([k,v])=>['n_'+k,v]))}));
+  const e=new Date(d.end), s=new Date(d.start);
+  const tools=`<div class="tools"><button id="gprev">◀</button><b>${s.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})} → ${e.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</b><button id="gnext">▶</button>
+    <select id="ghours">${[[24,'24 hours'],[72,'3 days'],[168,'7 days'],[720,'30 days']].map(([v,t])=>`<option value="${v}" ${v==gHours?'selected':''}>${t}</option>`).join('')}</select><button id="gnow">Now</button></div>`;
+  const buffNames=[...new Set(P.flatMap(p=>Object.keys(p.buffs)))];
+  const buffChart=buffNames.map((b,i)=>{ const pts=P.map(p=>({x:p.x,v:p.buffs[b]??0}));
+    return `<div style="margin-bottom:8px"><div class="row" style="padding:0"><span>${title(b)}</span><b>${(pts.at(-1)?.v??0)}x now</b></div>${chart(pts,[{key:'v',color:['#60a5fa','#facc15','#c084fc','#4ade80','#fb7185','#22d3ee'][i%6],fill:true}],{h:90,fmt:v=>(+v.toFixed(1))+'x',span:gHours})}</div>`; }).join('');
+  $('#graphs').innerHTML = tools + `
+  ${card(`<div class="lbl">Hourly honey</div>${chart(P.map(p=>({x:p.x,honey:p.honey})),[{key:'honey',color:'#f5b829',fill:true,dash:true}],{dots:true,span:gHours})}`)}
+  <div style="height:14px"></div>${latestPanel(d.latest)}
+  <div style="height:14px"></div>
+  <div class="grid g2">
+    ${card(`<div class="lbl">Activity (minutes per hour)</div>${chart(P,[{key:'gm',label:'Gathering',color:COL.gathering,stack:1},{key:'cm',label:'Converting',color:COL.converting,stack:1},{key:'tm',label:'Travelling',color:COL.travelling,stack:1},{key:'pm',label:'Planter',color:COL.planter,stack:1}],{max:60,fmt:v=>Math.round(v)+'m',span:gHours})}`)}
+    ${card(`<div class="lbl">Nectar levels</div>${chart(P,Object.keys(NECTAR).map(k=>({key:'n_'+k,label:title(k),color:NECTAR[k]})),{max:100,fmt:v=>Math.round(v)+'%',span:gHours})}`)}
+  </div>
+  <div style="height:14px"></div>
+  ${card(`<div class="lbl">Buffs over time</div><div style="margin-top:10px">${buffChart||'<div class="empty">No data yet</div>'}</div>`)}
+  ${d.latest&&d.latest.image_url?`<div style="height:14px"></div>${card(`<div class="lbl">Macro's own chart for the latest hour (from Discord)</div><img class="chart" src="${esc(d.latest.image_url)}" alt="">`)}`:''}
+  ${d.items_daily.length?`<div style="height:14px"></div>${card(`<div class="lbl">Items gained per day</div>${chart(d.items_daily.map(r=>({x:new Date(r.d+'T12:00:00Z'),g:r.g})),[{key:'g',color:'#4ade80',fill:true}],{dots:true,span:999})}`)}`:''}`;
+  $('#gprev').onclick=()=>{gEnd=new Date(s).toISOString();graphs()};
+  $('#gnext').onclick=()=>{const n=new Date(+e+gHours*3600e3); gEnd = n>new Date()?null:n.toISOString(); graphs()};
+  $('#gnow').onclick=()=>{gEnd=null;graphs()};
+  $('#ghours').onchange=ev=>{gHours=+ev.target.value;graphs()};
+}
+
+const loaders={overview,analytics,graphs}; let cur='overview';
+async function show(tab){ cur=tab;
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===tab));
+  ['overview','analytics','graphs'].forEach(t=>$('#'+t).classList.toggle('hide',t!==tab));
+  try{ await loaders[tab](); }catch(err){ $('#'+tab).innerHTML='<div class="empty">Could not load data ('+esc(err.message)+'). Is the bot running?</div>'; } }
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{location.hash=b.dataset.tab; show(b.dataset.tab)});
+show(['overview','analytics','graphs'].includes(location.hash.slice(1))?location.hash.slice(1):'overview');
+setInterval(()=>{ if(cur==='overview') show('overview'); }, 60000);
+</script>
+</body>
+</html>
