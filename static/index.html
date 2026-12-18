@@ -147,6 +147,15 @@ async function analytics(days=null){
   $('#adays').onchange = e => analytics(+e.target.value);
 }
 
+function ocrCard(S){
+  if(!S||!S.length) return `<div style="height:14px"></div>${card('<div class="lbl">Buff counts from screen (OCR)</div><div class="empty">No screen samples yet. Set up the Windows screen reader (see windows_agent/README.md).</div>')}`;
+  const names=[...new Set(S.flatMap(s=>Object.keys(s.buffs)))].sort(), cols=['#60a5fa','#facc15','#c084fc','#4ade80','#fb7185','#22d3ee','#f97316'];
+  const last=S.at(-1);
+  return `<div style="height:14px"></div>${card(`<div class="lbl">Buff counts from screen (OCR) · every ~30 min · last sample ${new Date(last.t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</div>
+    <div class="buffs" style="margin:10px 0">${names.map(n=>`<div class="buff"><b>${last.buffs[n]!=null?'x'+last.buffs[n]:'-'}</b><span>${title(n)}</span></div>`).join('')}</div>
+    <div class="grid g2">${names.map((n,i)=>`<div><div class="row" style="padding:0"><span>${title(n)}</span></div>${chart(S.map(s=>({x:new Date(s.t),v:s.buffs[n]??0})),[{key:'v',color:cols[i%7],fill:true}],{h:110,dots:true,fmt:v=>(+v.toFixed(1)).toString(),span:gHours})}</div>`).join('')}</div>`)}`
+  + (S.some(s=>s.honey!=null)?`<div style="height:14px"></div>${card(`<div class="lbl">Total honey on screen</div>${chart(S.filter(s=>s.honey!=null).map(s=>({x:new Date(s.t),v:s.honey})),[{key:'v',color:'#f5b829',fill:true}],{dots:true,span:gHours})}`)}`:''); }
+
 let gHours=24, gEnd=null;
 async function graphs(){
   const q = `/api/graphs?hours=${gHours}`+(gEnd?`&end=${encodeURIComponent(gEnd)}`:'');
@@ -167,6 +176,7 @@ async function graphs(){
   </div>
   <div style="height:14px"></div>
   ${card(`<div class="lbl">Buffs over time</div><div style="margin-top:10px">${buffChart||'<div class="empty">No data yet</div>'}</div>`)}
+  ${ocrCard(d.ocr)}
   ${d.latest&&d.latest.image_url?`<div style="height:14px"></div>${card(`<div class="lbl">Macro's own chart for the latest hour (from Discord)</div><img class="chart" src="${esc(d.latest.image_url)}" alt="">`)}`:''}
   ${d.items_daily.length?`<div style="height:14px"></div>${card(`<div class="lbl">Items gained per day</div>${chart(d.items_daily.map(r=>({x:new Date(r.d+'T12:00:00Z'),g:r.g})),[{key:'g',color:'#4ade80',fill:true}],{dots:true,span:999})}`)}`:''}`;
   $('#gprev').onclick=()=>{gEnd=new Date(s).toISOString();graphs()};

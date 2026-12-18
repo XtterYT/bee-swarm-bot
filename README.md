@@ -57,6 +57,10 @@ journalctl -u beeswarm-bot -f          # live log (Ctrl+C to leave)
 The service file assumes user `rpi` and the folder `/home/rpi/beeswarm-bot`. Edit it if yours differ.
 It starts automatically when the Pi boots and restarts if it crashes.
 
+## Optional: read buffs from your screen
+`windows_agent/` is a small tool for the Windows PC that runs Roblox. It reads the buff counts (x401 and so on) from
+the buff bar every 30 minutes and adds them to the Graphs tab. Set `AGENT_KEY` in `.env` first. Steps: `windows_agent/README.md`.
+
 ## Updating later
 ```bash
 cd ~/beeswarm-bot && git pull && ./venv/bin/pip install -r requirements.txt && sudo systemctl restart beeswarm-bot

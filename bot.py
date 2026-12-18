@@ -32,6 +32,7 @@ DB_PATH = os.getenv("DB_PATH", "beeswarm.db")
 BOT_REPLIES = os.getenv("BOT_REPLIES", "false").lower() in ("1", "true", "yes")
 WEB_PORT = int(os.getenv("WEB_PORT", "8080"))
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD") or None
+AGENT_KEY = os.getenv("AGENT_KEY") or None  # lets the Windows screen reader post data
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("beeswarm")
@@ -55,6 +56,10 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE TABLE IF NOT EXISTS converts (
   message_id INTEGER PRIMARY KEY, received_at TEXT NOT NULL, seconds INTEGER, honey REAL
+);
+CREATE TABLE IF NOT EXISTS ocr_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL,
+  honey REAL, pollen REAL, buffs TEXT          -- JSON {buff name: count}
 );
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """)
@@ -176,7 +181,7 @@ async def on_ready():
     log.info("Logged in as %s", bot.user)
     global web_runner
     if web_runner is None:
-        web_runner = web.AppRunner(build_app(db, DOWNTIME_MIN, DASHBOARD_PASSWORD))
+        web_runner = web.AppRunner(build_app(db, DOWNTIME_MIN, DASHBOARD_PASSWORD, AGENT_KEY))
         await web_runner.setup()
         await web.TCPSite(web_runner, "0.0.0.0", WEB_PORT).start()
         log.info("Dashboard running on port %d", WEB_PORT)

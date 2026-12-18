@@ -36,13 +36,13 @@ def split_sessions(rows):
     return out
 
 
-def build_app(db, downtime_min=75, password=None):
+def build_app(db, downtime_min=75, password=None, agent_key=None):
     def rows_since(table, days, order="received_at"):
         return db.execute(f"SELECT * FROM {table} WHERE received_at>=? ORDER BY {order}", (_since(days),)).fetchall()
 
     @web.middleware
     async def auth(request, handler):
-        if password:
+        if password and request.path != "/api/ingest":  # ingest has its own key
             ok = False
             h = request.headers.get("Authorization", "")
             if h.startswith("Basic "):
@@ -143,10 +143,31 @@ def build_app(db, downtime_min=75, password=None):
         daily = db.execute("""SELECT substr(received_at,1,10) d, SUM(gain) g FROM items
                               WHERE received_at>? AND received_at<=? GROUP BY d ORDER BY d""",
                            (start_dt.isoformat(), end_dt.isoformat())).fetchall()
-        return web.json_response({"start": start_dt.isoformat(), "end": end_dt.isoformat(), "points": pts,
+        ocr = db.execute("SELECT received_at t, honey, pollen, buffs FROM ocr_samples WHERE received_at>? AND received_at<=? ORDER BY received_at",
+                         (start_dt.isoformat(), end_dt.isoformat())).fetchall()
+        ocr = [{"t": r["t"], "honey": r["honey"], "pollen": r["pollen"], "buffs": _j(r["buffs"])} for r in ocr]
+        return web.json_response({"start": start_dt.isoformat(), "end": end_dt.isoformat(), "points": pts, "ocr": ocr,
                                   "latest": latest(), "items_daily": [dict(r) for r in daily]})
+
+    async def api_ingest(request):
+        if not agent_key:
+            return web.json_response({"error": "AGENT_KEY is not set on the Pi"}, status=403)
+        if not hmac.compare_digest(request.headers.get("X-Agent-Key", ""), agent_key):
+            return web.json_response({"error": "bad key"}, status=401)
+        try:
+            data = await request.json()
+            buffs = {str(k).lower(): float(v) for k, v in (data.get("buffs") or {}).items()}
+            honey = float(data["honey"]) if data.get("honey") is not None else None
+            pollen = float(data["pollen"]) if data.get("pollen") is not None else None
+        except (ValueError, TypeError, KeyError):
+            return web.json_response({"error": "bad data"}, status=400)
+        db.execute("INSERT INTO ocr_samples (received_at, honey, pollen, buffs) VALUES (?,?,?,?)",
+                   (datetime.now(timezone.utc).isoformat(), honey, pollen, json.dumps(buffs)))
+        db.commit()
+        return web.json_response({"ok": True})
 
     app = web.Application(middlewares=[auth])
     app.add_routes([web.get("/", index), web.get("/api/overview", api_overview),
-                    web.get("/api/analytics", api_analytics), web.get("/api/graphs", api_graphs)])
+                    web.get("/api/analytics", api_analytics), web.get("/api/graphs", api_graphs),
+                    web.post("/api/ingest", api_ingest)])
     return app
