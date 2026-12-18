@@ -17,7 +17,8 @@ from report_parser import is_hourly_report, parse_report
 load_dotenv()
 TOKEN = os.environ["DISCORD_TOKEN"]
 WATCH_CHANNEL = int(os.environ["WATCH_CHANNEL_ID"])
-ALERT_CHANNEL = int(os.getenv("ALERT_CHANNEL_ID") or WATCH_CHANNEL)
+COMMAND_CHANNEL = int(os.getenv("COMMAND_CHANNEL_ID") or WATCH_CHANNEL)
+ALERT_CHANNEL = int(os.getenv("ALERT_CHANNEL_ID") or COMMAND_CHANNEL)
 TZ = ZoneInfo(os.getenv("TIMEZONE", "UTC"))
 DOWNTIME_MIN = int(os.getenv("DOWNTIME_MINUTES", "75"))
 PLANTER_ALERT_PCT = int(os.getenv("PLANTER_ALERT_PERCENT", "95"))
@@ -137,7 +138,8 @@ async def on_ready():
 @bot.event
 async def on_message(message):
     await handle_message(message)
-    await bot.process_commands(message)
+    if message.channel.id == COMMAND_CHANNEL:  # commands only work in the command channel
+        await bot.process_commands(message)
 
 
 @bot.event
