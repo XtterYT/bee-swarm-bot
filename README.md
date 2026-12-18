@@ -8,7 +8,7 @@ saves each one to a SQLite database, and:
 - alerts when a planter reaches 95%+ (once per fill)
 - alerts when Mondo Blessing is 0x for 3 reports in a row (adjustable, since yours is often 0x)
 - posts a daily summary (total/avg honey, best/worst hour, time spent gathering/converting, missing hours)
-- commands: `!status`, `!summary [hours]`, `!export` (sends a CSV you can open in Excel/Sheets)
+- commands: `!status`, `!summary [hours]`, `!graph [hours]` (PNG chart of honey, nectars, activity), `!export` (sends a CSV you can open in Excel/Sheets)
 
 ## 1. Create the bot (Discord Developer Portal)
 1. Go to https://discord.com/developers/applications and click **New Application**. Name it anything.

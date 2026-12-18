@@ -223,6 +223,60 @@ async def export_cmd(ctx):
         io.BytesIO(buf.getvalue().encode()), filename="beeswarm_reports.csv"))
 
 
+def make_graph(hours):
+    """Draw honey/hour, nectars and activity split to a PNG. Returns bytes or None."""
+    import matplotlib
+    matplotlib.use("Agg")  # no screen needed (works on the Pi)
+    import matplotlib.pyplot as plt
+
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    rows = db.execute("SELECT * FROM reports WHERE received_at>=? ORDER BY received_at", (since,)).fetchall()
+    if not rows:
+        return None
+    t = [datetime.fromisoformat(r["received_at"]).astimezone(TZ) for r in rows]
+    width = 0.03 if hours <= 48 else 0.5 * len(rows) ** -0.2 * 0.1
+    fig, ax = plt.subplots(3, 1, figsize=(11, 10), sharex=True, constrained_layout=True)
+
+    ax[0].bar(t, [(r["honey_earned"] or 0) / 1e12 for r in rows], width=width, color="#e0a800")
+    ax[0].set_ylabel("Honey per hour (T)")
+    ax[0].set_title(f"Last {hours}h - {len(rows)} reports")
+    ax[0].grid(alpha=0.3)
+
+    names = sorted({n for r in rows for n in json.loads(r["nectars"] or "{}")})
+    for n in names:
+        ax[1].plot(t, [json.loads(r["nectars"] or "{}").get(n) for r in rows], marker="o", ms=3, label=n.title())
+    ax[1].set_ylabel("Nectar %")
+    ax[1].set_ylim(0, 105)
+    ax[1].legend(ncol=5, fontsize=8, loc="lower center")
+    ax[1].grid(alpha=0.3)
+
+    bottom = [0] * len(rows)
+    for col, label, color in (("gathering_s", "Gathering", "#4caf50"), ("converting_s", "Converting", "#ff9800"),
+                              ("travelling_s", "Travelling", "#2196f3"), ("planter_s", "Planter", "#9c27b0")):
+        vals = [(r[col] or 0) / 60 for r in rows]
+        ax[2].bar(t, vals, width=width, bottom=bottom, label=label, color=color)
+        bottom = [b + v for b, v in zip(bottom, vals)]
+    ax[2].set_ylabel("Minutes per hour")
+    ax[2].legend(ncol=4, fontsize=8, loc="lower center")
+    fig.autofmt_xdate()
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=90)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+@bot.command(name="graph")
+async def graph_cmd(ctx, hours: int = 24):
+    """!graph [hours] - honey, nectars and activity chart."""
+    hours = max(1, min(hours, 720))
+    async with ctx.typing():
+        png = await bot.loop.run_in_executor(None, make_graph, hours)
+    if png is None:
+        return await ctx.send(f"No reports in the last {hours}h.")
+    await ctx.send(file=discord.File(io.BytesIO(png), filename="beeswarm_graph.png"))
+
+
 @bot.command(name="status")
 async def status_cmd(ctx):
     """!status - latest report."""
