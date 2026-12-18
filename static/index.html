@@ -56,7 +56,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 const title = s => esc(s.replace(/\b\w/g, c => c.toUpperCase()));
 
 function num(n){ if(n==null) return '-'; const a=Math.abs(n);
-  for(const [s,v] of [['Qa',1e15],['T',1e12],['B',1e9],['M',1e6],['K',1e3]]) if(a>=v) return (n/v).toFixed(a/v>=100?0:a/v>=10?1:2).replace(/\.?0+$/,'')+s;
+  for(const [s,v] of [['Qa',1e15],['T',1e12],['B',1e9],['M',1e6],['K',1e3]]) if(a>=v) return (n/v).toFixed(a/v>=100?0:a/v>=10?1:2).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'')+s;
   return Math.round(n).toString(); }
 function dur(s){ s=Math.round(s||0); const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
   if(d) return d+'d '+h+'h'; if(h) return h+'h '+m+'m'; if(m) return m+'m'; return s+'s'; }

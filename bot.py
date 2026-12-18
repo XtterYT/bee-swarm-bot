@@ -122,7 +122,7 @@ async def alert(text):
     log.warning(text)
 
 
-async def handle_message(message: discord.Message):
+async def handle_message(message: discord.Message, backfill=False):
     if message.channel.id != WATCH_CHANNEL or message.author == bot.user:
         return
     for embed in message.embeds:
@@ -136,7 +136,7 @@ async def handle_message(message: discord.Message):
         if is_item_report(d):
             ir = parse_item_report(d)
             if ir:
-                received = datetime.now(timezone.utc).isoformat()
+                received = message.created_at.astimezone(timezone.utc).isoformat()
                 db.executemany("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?)",
                                [(message.id, i["item"], received, ir["field"], ir["gather_s"], i["gain"], i["total"])
                                 for i in ir["items"]])
@@ -146,7 +146,7 @@ async def handle_message(message: discord.Message):
         bc = parse_balloon_convert(d)
         if bc:
             db.execute("INSERT OR REPLACE INTO converts VALUES (?,?,?,?)",
-                       (message.id, datetime.now(timezone.utc).isoformat(), bc["seconds"], bc["honey"]))
+                       (message.id, message.created_at.astimezone(timezone.utc).isoformat(), bc["seconds"], bc["honey"]))
             db.commit()
             continue
         if not is_hourly_report(d):
@@ -154,15 +154,40 @@ async def handle_message(message: discord.Message):
         r = parse_report(d)
         if not r:
             continue
-        received = datetime.now(timezone.utc)
+        received = message.created_at.astimezone(timezone.utc)
         is_new = db.execute("SELECT 1 FROM reports WHERE message_id=?", (message.id,)).fetchone() is None
         save_report(message.id, received, r)
         db.execute("UPDATE reports SET image_url=? WHERE message_id=?", (embed_image_url(d), message.id))
         db.commit()
         log.info("Saved hourly report %s (%s)", r["report_time"], fmt(r["honey_earned"]))
-        if is_new:
+        if is_new and not backfill:  # old history must not trigger alerts
             set_state("downtime_alerted", "0")
             await check_alerts(r)
+
+
+backfilling = False
+
+
+async def backfill():
+    """On start-up, read the last ROLLING_HOURS of the channel so the site is full straight away."""
+    global backfilling
+    if backfilling:
+        return
+    backfilling = True
+    try:
+        ch = bot.get_channel(WATCH_CHANNEL) or await bot.fetch_channel(WATCH_CHANNEL)
+        after = datetime.now(timezone.utc) - timedelta(hours=ROLLING_HOURS or 24)
+        n = 0
+        async for m in ch.history(after=after, limit=None, oldest_first=True):
+            await handle_message(m, backfill=True)
+            n += 1
+            if n % 500 == 0:
+                log.info("Backfill: %d messages read...", n)
+        log.info("Backfill finished: %d messages from the last %dh", n, ROLLING_HOURS or 24)
+    except Exception:
+        log.exception("Backfill failed (does the bot have Read Message History in the channel?)")
+    finally:
+        backfilling = False
 
 
 async def check_alerts(r):
@@ -215,6 +240,7 @@ async def on_ready():
         await web_runner.setup()
         await web.TCPSite(web_runner, "0.0.0.0", WEB_PORT).start()
         log.info("Dashboard running on port %d", WEB_PORT)
+    bot.loop.create_task(backfill())
     if not prune_task.is_running():
         prune_task.start()
     if not downtime_check.is_running():

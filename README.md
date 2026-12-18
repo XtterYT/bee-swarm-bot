@@ -66,6 +66,9 @@ the buff bar every 30 minutes and adds them to the Graphs tab. Set `AGENT_KEY` i
 cd ~/beeswarm-bot && git pull && ./venv/bin/pip install -r requirements.txt && sudo systemctl restart beeswarm-bot
 ```
 
+## Start-up backfill
+When the bot starts it reads the last 24 hours of the channel (needs the **Read Message History** permission) so the site fills in right away. Watch it with `journalctl -u beeswarm-bot -f` ("Backfill finished").
+
 ## Rolling 24 hours
 Only the last **24 hours** of data is kept. Every hour anything older is deleted, so every number
 on the site (including "totals") covers the last 24 hours only. Set `ROLLING_HOURS=0` in `.env` to keep everything.
