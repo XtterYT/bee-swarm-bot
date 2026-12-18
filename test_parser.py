@@ -33,3 +33,21 @@ b = parse_balloon_convert({"title": "[23:01:05] Finished Converting: 00:59", "de
 assert b == {"seconds": 59, "honey": 197.4e9}, b
 assert parse_balloon_convert({"title": "[23:01:05] Converting Balloon"}) is None
 print("balloon ok")
+
+from report_parser import parse_event
+def ev(t): return parse_event({"title": t})
+assert ev("[08:53:10] Travelling To: Submit Polar Bear Quest (Polar Bear)")["kind"] == "polar_submit"
+e = ev("[08:52:23] Travelling To: Kill Rhino Beetle in Blue Flower (Polar Bear)")
+assert e["kind"] == "travel_polar" and e["field"] == "Blue Flower" and e["polar"]
+assert ev("[09:49:56] Travelling To: Pine Tree Field")["kind"] == "travel"
+assert ev("[09:50:18] Gathering: Pine Tree")["kind"] == "gather_start"
+g = ev("[09:58:09] Gathering Pine Tree: 07:52/10:00"); assert g["kind"] == "gather_progress" and g["field"] == "Pine Tree"
+assert ev("[08:52:31] Killing Bug: Rhino Beetle")["kind"] == "kill_start"
+assert ev("[08:52:38] Bug Killed: Rhino Beetle")["kind"] == "kill_done"
+assert ev("[09:49:07] Resetting Character: Attempt 1")["kind"] == "reset"
+assert ev("[09:49:54] Converting Balloon")["kind"] == "converting"
+assert ev("[23:30:22] Backpack Full: 100%")["kind"] == "backpack"
+assert ev("[23:30:22] Gathering Finished: 07:50")["kind"] == "gather_done"
+assert ev("[23:02:20] Buff: Mondo Chick")["kind"] == "buff"
+assert parse_event({"title": "Item Report - Pine Tree"}) is None
+print("events ok")

@@ -29,6 +29,8 @@ h1{font-size:24px;margin:0 0 2px}.sub{color:var(--mut);margin-bottom:18px}
 .buffs{display:flex;gap:10px;flex-wrap:wrap}.buff{background:#26272b;border:1px solid var(--line);border-radius:10px;padding:8px 12px;text-align:center;min-width:92px}
 .buff b{display:block;font-size:18px}.buff span{font-size:11px;color:var(--mut)}
 svg text{fill:#8b8d94;font-size:11px}
+#tip{position:fixed;display:none;z-index:9;background:#0c0c0e;border:1px solid #3a3b40;border-radius:8px;padding:8px 10px;font-size:12px;pointer-events:none;box-shadow:0 6px 24px #000a;max-width:280px}
+#tip div{margin-top:2px;color:#cfd0d4}
 .empty{color:var(--mut);padding:30px;text-align:center}
 img.chart{width:100%;border-radius:8px;background:#000}
 .hide{display:none}
@@ -63,30 +65,62 @@ const card = (inner, cls='') => `<div class="card ${cls}">${inner}</div>`;
 const row = (a,b) => `<div class="row"><span>${a}</span><b>${b}</b></div>`;
 async function get(u){ const r = await fetch(u); if(!r.ok) throw new Error(r.status); return r.json(); }
 
-/* ---------- tiny SVG chart helpers ---------- */
+/* ---------- tiny SVG chart helpers (with hover) ---------- */
+let CH={}, cc=0;
 function chart(points, series, opts={}){
-  // points: [{x:Date,...}], series: [{key,color,fill,stack,label}]
   const W=900,H=opts.h||240,L=46,R=10,T=10,B=26; if(!points.length) return '<div class="empty">No data in this range yet.</div>';
-  const xs=points.map(p=>+p.x), x0=Math.min(...xs), x1=Math.max(...xs)||x0+1, dx=(x1-x0)||1;
-  let stacked = series.some(s=>s.stack), cum = points.map(()=>0), lines=[];
-  series.forEach(s=>{ const ys=points.map((p,i)=>{ const v=p[s.key]??0; return stacked? (cum[i]+=v) : v; }); lines.push(ys); });
-  const maxY = opts.max || Math.max(1e-9,...lines.flat())*1.1;
+  const xs=points.map(p=>+p.x);
+  let x0=opts.xmin!=null?+opts.xmin:Math.min(...xs), x1=opts.xmax!=null?+opts.xmax:Math.max(...xs); if(x1<=x0) x1=x0+1; const dx=x1-x0;
+  const stacked=series.some(s=>s.stack), cum=points.map(()=>0), lines=[];
+  series.forEach(s=>{ lines.push(points.map((p,i)=>{ const v=p[s.key]??0; return stacked&&s.stack? (cum[i]+=v) : v; })); });
+  const maxY=opts.max||Math.max(1e-9,...lines.flat())*1.1;
   const X=x=>L+(x-x0)/dx*(W-L-R), Y=v=>T+(1-v/maxY)*(H-T-B);
+  const barW=opts.barMs?(X(x0+opts.barMs)-X(x0)):0, bw=barW*0.78;
+  const cx=i=>X(+points[i].x)+barW/2;
+  const fmt=opts.fmt||num;
   let g='';
-  for(let i=0;i<=4;i++){ const v=maxY*i/4, y=Y(v); g+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#2c2d31"/><text x="${L-6}" y="${y+4}" text-anchor="end">${(opts.fmt||num)(v)}</text>`; }
-  const n=Math.min(6,points.length); for(let i=0;i<n;i++){ const p=points[Math.round(i*(points.length-1)/Math.max(1,n-1))]; const d=new Date(p.x);
-    g+=`<text x="${X(+p.x)}" y="${H-8}" text-anchor="${i===n-1&&n>1?'end':'middle'}">${opts.span>48? (d.getMonth()+1)+'/'+d.getDate() : String(d.getHours()).padStart(2,'0')+':00'}</text>`; }
+  for(let i=0;i<=4;i++){ const v=maxY*i/4, y=Y(v); g+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#2c2d31"/><text x="${L-6}" y="${y+4}" text-anchor="end">${fmt(v)}</text>`; }
+  if(opts.xmin!=null){ const step=4*3600e3; for(let t=x0;t<=x1;t+=step){ const d=new Date(t);
+      g+=`<text x="${X(t)}" y="${H-8}" text-anchor="middle">${String(d.getHours()).padStart(2,'0')}:00</text>`; } }
+  else { const n=Math.min(6,points.length);
+    for(let i=0;i<n;i++){ const p=points[Math.round(i*(points.length-1)/Math.max(1,n-1))]; const d=new Date(p.x);
+      g+=`<text x="${X(+p.x)}" y="${H-8}" text-anchor="${i===n-1&&n>1?'end':'middle'}">${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}</text>`; } }
+  (opts.markers||[]).forEach(m=>{ const x=X(+m.x); if(x<L||x>W-R) return;
+    g+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${H-B}" stroke="${m.color||'#60a5fa'}" stroke-dasharray="3 3" opacity=".8"/><path d="M${x} ${T} l5 6 l-5 6 l-5 -6z" fill="${m.color||'#60a5fa'}"><title>${esc(m.label)}</title></path>`; });
   let prev=points.map(()=>0);
-  series.slice().forEach((s,k)=>{ const ys=lines[k];
-    const pts=ys.map((v,i)=>`${X(+points[i].x)},${Y(v)}`).join(' ');
-    if(s.fill||s.stack){ const base=prev.map((v,i)=>`${X(+points[i].x)},${Y(s.stack?v:0)}`).reverse().join(' ');
-      g+=`<polygon points="${pts} ${base}" fill="${s.color}" fill-opacity="${s.stack?.75:.28}"/>`; }
-    g+=`<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash?'stroke-dasharray="4 3"':''}/>`;
-    if(opts.dots) ys.forEach((v,i)=>g+=`<circle cx="${X(+points[i].x)}" cy="${Y(v)}" r="3" fill="${s.color}"><title>${new Date(points[i].x).toLocaleString()}: ${(opts.fmt||num)(v)}</title></circle>`);
+  series.forEach((s,k)=>{ const ys=lines[k];
+    if(s.bar){ points.forEach((p,i)=>{ const base=s.stack?prev[i]:0, top=ys[i]; if(top-base<=0) return;
+        g+=`<rect x="${X(+p.x)+(barW-bw)/2}" y="${Y(top)}" width="${bw}" height="${Math.max(0,Y(base)-Y(top))}" fill="${s.color}" rx="2" opacity=".9"/>`; }); }
+    else { const pts=ys.map((v,i)=>`${cx(i)},${Y(v)}`).join(' ');
+      if(s.fill||s.stack){ const base=prev.map((v,i)=>`${cx(i)},${Y(s.stack?v:0)}`).reverse().join(' ');
+        g+=`<polygon points="${pts} ${base}" fill="${s.color}" fill-opacity="${s.stack?.75:.28}"/>`; }
+      g+=`<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash?'stroke-dasharray="4 3"':''}/>`;
+      if(opts.dots) ys.forEach((v,i)=>g+=`<circle cx="${cx(i)}" cy="${Y(v)}" r="3" fill="${s.color}"/>`); }
     if(s.stack) prev=ys; });
-  const leg = series.length>1 ? `<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px">${series.map(s=>`<span style="color:var(--mut);font-size:12px"><span class="dot" style="background:${s.color}"></span>${esc(s.label||s.key)}</span>`).join('')}</div>`:'';
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">${g}</svg>${leg}`;
+  const id='c'+(++cc); CH[id]={points,series,lines,cx,Y,fmt,opts,W,H,L,R,T,B,X,x0};
+  g+=`<g class="hv"></g><rect x="${L}" y="${T}" width="${W-L-R}" height="${H-T-B}" fill="transparent"/>`;
+  const leg=series.length>1?`<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:6px">${series.map(s=>`<span style="color:var(--mut);font-size:12px"><span class="dot" style="background:${s.color}"></span>${esc(s.label||s.key)}</span>`).join('')}</div>`:'';
+  return `<svg data-cid="${id}" viewBox="0 0 ${W} ${H}" width="100%" style="display:block">${g}</svg>${leg}`;
 }
+const tip=document.createElement('div'); tip.id='tip'; document.body.appendChild(tip);
+let lastSvg=null;
+function clearHover(){ if(lastSvg){ const hv=lastSvg.querySelector('.hv'); if(hv) hv.innerHTML=''; lastSvg=null; } tip.style.display='none'; }
+document.addEventListener('mousemove',e=>{
+  const svg=e.target.closest&&e.target.closest('svg[data-cid]'); if(!svg){ clearHover(); return; }
+  if(lastSvg&&lastSvg!==svg) clearHover(); lastSvg=svg;
+  const c=CH[svg.dataset.cid]; if(!c) return;
+  const pt=svg.createSVGPoint(); pt.x=e.clientX; pt.y=e.clientY; const p=pt.matrixTransform(svg.getScreenCTM().inverse());
+  let bi=0,bd=1e9; c.points.forEach((_,i)=>{ const d=Math.abs(c.cx(i)-p.x); if(d<bd){bd=d;bi=i;} });
+  const pp=c.points[bi], x=c.cx(bi); let dots='';
+  c.series.forEach((s,k)=>{ if(!s.bar) dots+=`<circle cx="${x}" cy="${c.Y(c.lines[k][bi])}" r="5" fill="${s.color}" stroke="#fff" stroke-width="1.5"/>`; });
+  svg.querySelector('.hv').innerHTML=`<line x1="${x}" x2="${x}" y1="${c.T}" y2="${c.H-c.B}" stroke="#ffffff" stroke-opacity=".35"/>${dots}`;
+  const d=new Date(pp.x), t=c.opts.barMs?d.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})+' hour':d.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  let html=`<b>${t}</b>`;
+  c.series.forEach(s=>{ const v=pp[s.key]; if(v==null) return; if(c.opts.hideZero&&!v) return; html+=`<div><span class="dot" style="background:${s.color}"></span>${esc(s.label||s.key)}: <b>${(s.fmt||c.fmt)(v)}</b></div>`; });
+  (c.opts.markers||[]).forEach(m=>{ if(Math.abs(c.X(+m.x)-p.x)<10) html+=`<div style="color:${m.color||'#60a5fa'}">◆ ${esc(m.label)}</div>`; });
+  tip.innerHTML=html; tip.style.display='block';
+  const w=tip.offsetWidth; tip.style.left=Math.min(e.clientX+14,innerWidth-w-8)+'px'; tip.style.top=(e.clientY+16)+'px';
+});
 function ring(pct,color){ const r=26,c=2*Math.PI*r;
   return `<svg width="68" height="68" viewBox="0 0 68 68"><circle cx="34" cy="34" r="${r}" fill="none" stroke="#2c2d31" stroke-width="8"/><circle cx="34" cy="34" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${c*pct/100} ${c}" transform="rotate(-90 34 34)"/><text x="34" y="38" text-anchor="middle" style="fill:#f2f2f3;font-size:13px;font-weight:600">${pct}%</text></svg>`; }
 function activityBars(a){ const tot=Object.values(a).reduce((x,y)=>x+y,0)||1;
@@ -117,17 +151,19 @@ async function overview(){
     ${card(`<div class="lbl">Total honey</div><div class="big">${num(s.honey)}</div><div class="split">${row('From balloons',num(s.balloons.honey))}${row('Avg honey per balloon',num(s.balloons.avg))}${row('Balloons converted',s.balloons.count)}</div>`)}
     ${card(`<div class="lbl">Time macroed</div><div class="big">${dur(s.time_s)}</div><div class="split">${row('Gathering',pc('gathering'))}${row('Planters',pc('planter'))}${row('Converting',pc('converting'))}${row('Travel / other',Math.round(100*(a.travelling+a.other)/tot)+'%')}</div>`)}
     ${card(`<div class="lbl">Sessions</div><div class="big">${s.sessions}</div><div class="split">${row('Average session',dur(s.avg_session_s))}${row('Hourly reports',s.reports)}${row('Gaps / crashes',s.crashes)}</div>`)}
+    ${card(`<div class="lbl">Polar Bear quests submitted</div><div class="big">${d.polar.count}</div><div class="split">${row('Last submitted',d.polar.last?new Date(d.polar.last).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'-')}${row('Time on quests',dur(d.event_activity_s.polar))}${row('Killing bugs (other)',dur(d.event_activity_s.combat))}</div>`)}
     ${card(`<div class="lbl">Honey / hour</div><div class="big">${num(s.honey_per_hour)}</div><div class="split">${row('Items gained',num((d.items||[]).reduce((x,r)=>x+(r.gain||0),0)))}${row('Gather trips',(d.fields||[]).reduce((x,r)=>x+r.trips,0))}</div>`)}
   </div>
   <div class="card" style="margin-top:14px"><div class="lbl" style="font-size:15px;color:var(--txt);text-transform:none">Account status</div>
     <div class="row" style="margin-top:10px;align-items:center"><b>Revolution Macro</b><span><span class="pill"><span class="dot" style="background:${col}"></span>${st.status[0].toUpperCase()+st.status.slice(1)}</span> &nbsp; Last heard ${ago(st.last_heard_s)}</span></div></div>
-  <div style="height:14px"></div>${latestPanel(d.latest)}`;
+  <div style="height:14px"></div>${latestPanel(d.latest)}
+  <div style="height:14px"></div>${card(`<div class="lbl">Live activity</div><div style="margin-top:8px">${d.recent_events.length?d.recent_events.map(e=>`<div class="row" style="padding:3px 0"><span style="color:${e.polar?'#7dd3fc':'var(--txt)'}">${esc(e.raw)}</span><b style="font-weight:400;color:var(--mut)">${new Date(e.received_at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}</b></div>`).join(''):'<div class="empty">No macro messages yet.</div>'}</div>`)}`;
 }
 
-async function analytics(days=null){
-  days = days ?? (+(localStorage.adays||0)); localStorage.adays=days;
+async function analytics(){
+  const days=0;
   const d = await get('/api/analytics?days='+days), s=d.stats, a=s.activity_s;
-  const sel=`<div class="tools"><select id="adays">${[[0,'All time'],[1,'Last 24h'],[7,'Last 7 days'],[30,'Last 30 days']].map(([v,t])=>`<option value="${v}" ${v==days?'selected':''}>${t}</option>`).join('')}</select></div>`;
+  const sel=`<div class="tools"><b>Rolling last 24 hours</b></div>`;
   $('#analytics').innerHTML = sel + `
   <div class="grid g4">
     ${card(`<div class="lbl">Honey</div><div class="big">${num(s.honey)}</div>`)}
@@ -144,7 +180,6 @@ async function analytics(days=null){
     ${card(`<div class="lbl">Gather trips by field</div><div style="margin-top:10px">${(d.fields||[]).map(f=>row(esc(f.field),f.trips+' trips · avg '+dur(f.avg_s))).join('')||'<div class="empty">No Item Reports saved yet.</div>'}</div>
       <div class="split lbl" style="margin-top:14px">Buffs (avg multiplier · % of hours at 0x)</div>${Object.entries(d.buff_avg).map(([k,v])=>row(title(k),v.toFixed(2)+'x · '+Math.round(d.buff_zero_pct[k])+'%')).join('')}`)}
   </div>`;
-  $('#adays').onchange = e => analytics(+e.target.value);
 }
 
 function ocrCard(S){
@@ -157,17 +192,23 @@ function ocrCard(S){
   + (S.some(s=>s.honey!=null)?`<div style="height:14px"></div>${card(`<div class="lbl">Total honey on screen</div>${chart(S.filter(s=>s.honey!=null).map(s=>({x:new Date(s.t),v:s.honey})),[{key:'v',color:'#f5b829',fill:true}],{dots:true,span:gHours})}`)}`:''); }
 
 let gHours=24, gEnd=null;
+const CATCOL={gathering:'#4ade80',polar:'#e0f2fe',converting:'#f5b829',travelling:'#7aa7c7',combat:'#f87171',other:'#6b6e75'};
+const CATNAME={gathering:'Gathering',polar:'Polar Bear quest',converting:'Converting',travelling:'Travelling',combat:'Killing bugs',other:'Other / reset'};
 async function graphs(){
-  const q = `/api/graphs?hours=${gHours}`+(gEnd?`&end=${encodeURIComponent(gEnd)}`:'');
-  const d = await get(q), P=d.points.map(p=>({x:new Date(p.t),...p,gm:p.gathering/60,cm:p.converting/60,tm:p.travelling/60,pm:p.planter/60,...Object.fromEntries(Object.entries(p.nectars).map(([k,v])=>['n_'+k,v]))}));
-  const e=new Date(d.end), s=new Date(d.start);
-  const tools=`<div class="tools"><button id="gprev">◀</button><b>${s.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})} → ${e.toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</b><button id="gnext">▶</button>
-    <select id="ghours">${[[24,'24 hours'],[72,'3 days'],[168,'7 days'],[720,'30 days']].map(([v,t])=>`<option value="${v}" ${v==gHours?'selected':''}>${t}</option>`).join('')}</select><button id="gnow">Now</button></div>`;
+  const d = await get('/api/graphs?hours=24'), P=d.points.map(p=>({x:new Date(p.t),...p,gm:p.gathering/60,cm:p.converting/60,tm:p.travelling/60,pm:p.planter/60,...Object.fromEntries(Object.entries(p.nectars).map(([k,v])=>['n_'+k,v]))}));
+  const TL=d.timeline.map(t=>({x:new Date(t.t),...t})), X0=TL[0]?+TL[0].x:+new Date(d.start), X1=TL.length?+TL.at(-1).x+3600e3:+new Date(d.end);
+  const polarMarkers=d.polar_times.map(t=>({x:new Date(t),label:'Polar Bear quest submitted '+new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),color:'#7dd3fc'}));
+  const tools=`<div class="tools"><b>Rolling last 24 hours</b><span style="color:var(--mut)">older data is deleted automatically &middot; hover any graph for details</span></div>`;
   const buffNames=[...new Set(P.flatMap(p=>Object.keys(p.buffs)))];
   const buffChart=buffNames.map((b,i)=>{ const pts=P.map(p=>({x:p.x,v:p.buffs[b]??0}));
     return `<div style="margin-bottom:8px"><div class="row" style="padding:0"><span>${title(b)}</span><b>${(pts.at(-1)?.v??0)}x now</b></div>${chart(pts,[{key:'v',color:['#60a5fa','#facc15','#c084fc','#4ade80','#fb7185','#22d3ee'][i%6],fill:true}],{h:90,fmt:v=>(+v.toFixed(1))+'x',span:gHours})}</div>`; }).join('');
   $('#graphs').innerHTML = tools + `
-  ${card(`<div class="lbl">Hourly honey</div>${chart(P.map(p=>({x:p.x,honey:p.honey})),[{key:'honey',color:'#f5b829',fill:true,dash:true}],{dots:true,span:gHours})}`)}
+  ${card(`<div class="lbl">Hourly honey, and what you were doing</div>${chart(P.map(p=>({x:p.x,honey:p.honey})),[{key:'honey',label:'Honey this hour',color:'#f5b829',fill:true,dash:true}],{dots:true,xmin:X0,xmax:X1,markers:polarMarkers,h:210})}
+    <div class="lbl" style="margin-top:10px">Minutes per hour by activity <span style="text-transform:none;letter-spacing:0">(from the macro's status messages; blue diamonds = Polar Bear quest submitted)</span></div>
+    ${chart(TL,Object.keys(CATCOL).map(c=>({key:c,label:CATNAME[c],color:CATCOL[c],stack:1,bar:1})),{max:60,barMs:3600e3,xmin:X0,xmax:X1,h:190,hideZero:1,fmt:v=>Math.round(v)+'m',markers:polarMarkers})}`)}
+  <div style="height:14px"></div>${card(`<div class="lbl">Polar Bear quests submitted</div><div class="big">${d.polar_times.length} <span style="font-size:14px;color:var(--mut);font-weight:400">in the last 24h</span></div>
+    ${chart(d.polar_hourly.map(r=>({x:new Date(r.t),n:r.n})),[{key:'n',label:'Quests submitted',color:'#7dd3fc',bar:1}],{barMs:3600e3,xmin:X0,xmax:X1,h:150,fmt:v=>Math.round(v)+'',max:Math.max(4,Math.ceil(Math.max(...d.polar_hourly.map(r=>r.n))/4)*4)})}
+    ${d.polar_times.length?`<div style="color:var(--mut);margin-top:8px;font-size:12px">Submitted at: ${d.polar_times.map(t=>new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})).join(', ')}</div>`:''}`)}
   <div style="height:14px"></div>${latestPanel(d.latest)}
   <div style="height:14px"></div>
   <div class="grid g2">
@@ -179,10 +220,6 @@ async function graphs(){
   ${ocrCard(d.ocr)}
   ${d.latest&&d.latest.image_url?`<div style="height:14px"></div>${card(`<div class="lbl">Macro's own chart for the latest hour (from Discord)</div><img class="chart" src="${esc(d.latest.image_url)}" alt="">`)}`:''}
   ${d.items_daily.length?`<div style="height:14px"></div>${card(`<div class="lbl">Items gained per day</div>${chart(d.items_daily.map(r=>({x:new Date(r.d+'T12:00:00Z'),g:r.g})),[{key:'g',color:'#4ade80',fill:true}],{dots:true,span:999})}`)}`:''}`;
-  $('#gprev').onclick=()=>{gEnd=new Date(s).toISOString();graphs()};
-  $('#gnext').onclick=()=>{const n=new Date(+e+gHours*3600e3); gEnd = n>new Date()?null:n.toISOString(); graphs()};
-  $('#gnow').onclick=()=>{gEnd=null;graphs()};
-  $('#ghours').onchange=ev=>{gHours=+ev.target.value;graphs()};
 }
 
 const loaders={overview,analytics,graphs}; let cur='overview';

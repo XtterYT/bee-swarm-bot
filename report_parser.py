@@ -151,3 +151,58 @@ def parse_balloon_convert(embed: dict):
 def embed_image_url(embed: dict):
     img = embed.get("image") or {}
     return img.get("url")
+
+
+EVENT_RE = re.compile(r"^\s*\[(\d{1,2}:\d{2}:\d{2})\]\s*(.+?)\s*$", re.S)
+
+
+def parse_event(embed: dict):
+    """Any macro status line like '[08:53:10] Travelling To: Submit Polar Bear Quest (Polar Bear)'.
+
+    Returns {kind, detail, field, polar, raw} or None. Kinds: travel, travel_polar, polar_submit,
+    gather_start, gather_progress, kill_start, kill_done, no_bugs, reset, converting, convert_done,
+    buff, backpack, gather_done, other.
+    """
+    text = clean(embed.get("title", "")) or clean(embed.get("description", ""))
+    m = EVENT_RE.match(text.splitlines()[0] if text else "")
+    if not m:
+        return None
+    body = m.group(2).strip()
+    low = body.lower()
+    polar = "(polar bear)" in low
+    ev = {"kind": "other", "detail": body, "field": None, "polar": polar, "raw": body}
+
+    def mm(pat):
+        return re.match(pat, body, re.I)
+
+    if mm(r"Travell?ing To:\s*Submit Polar Bear Quest"):
+        ev.update(kind="polar_submit", detail="Submit Polar Bear Quest", polar=True)
+    elif (t := mm(r"Travell?ing To:\s*(.+)")):
+        detail = re.sub(r"\s*\(Polar Bear\)\s*$", "", t.group(1), flags=re.I)
+        ev.update(kind="travel_polar" if polar else "travel", detail=detail)
+        k = re.search(r"in\s+(.+)$", detail)
+        if k:
+            ev["field"] = k.group(1)
+    elif (t := mm(r"Gathering\s+(.+?):\s*(\d+:\d+)/(\d+:\d+)")):
+        ev.update(kind="gather_progress", field=t.group(1), detail=f"{t.group(2)}/{t.group(3)}")
+    elif (t := mm(r"Gathering Finished:\s*(.+)")):
+        ev.update(kind="gather_done", detail=t.group(1))
+    elif (t := mm(r"Gathering:\s*(.+)")):
+        ev.update(kind="gather_start", field=t.group(1), detail=t.group(1))
+    elif (t := mm(r"Killing Bug:\s*(.+)")):
+        ev.update(kind="kill_start", detail=t.group(1))
+    elif (t := mm(r"Bug Killed:\s*(.+)")):
+        ev.update(kind="kill_done", detail=t.group(1))
+    elif mm(r"No Bugs Detected"):
+        ev.update(kind="no_bugs", detail="No bugs")
+    elif (t := mm(r"Resetting Character:?\s*(.*)")):
+        ev.update(kind="reset", detail=t.group(1) or "reset")
+    elif mm(r"Finished Converting"):
+        ev.update(kind="convert_done", detail=body)
+    elif (t := mm(r"Converting\s*(.*)")):
+        ev.update(kind="converting", detail=t.group(1) or "Converting")
+    elif (t := mm(r"Buff:\s*(.+)")):
+        ev.update(kind="buff", detail=t.group(1))
+    elif (t := mm(r"Backpack Full:\s*(\d+)")):
+        ev.update(kind="backpack", detail=t.group(1) + "%")
+    return ev

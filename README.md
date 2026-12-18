@@ -66,6 +66,10 @@ the buff bar every 30 minutes and adds them to the Graphs tab. Set `AGENT_KEY` i
 cd ~/beeswarm-bot && git pull && ./venv/bin/pip install -r requirements.txt && sudo systemctl restart beeswarm-bot
 ```
 
+## Rolling 24 hours
+Only the last **24 hours** of data is kept. Every hour anything older is deleted, so every number
+on the site (including "totals") covers the last 24 hours only. Set `ROLLING_HOURS=0` in `.env` to keep everything.
+
 ## Safety / access
 - The site is meant for your **home network only**. Don't forward port 8080 on your router.
   To see it away from home, install Tailscale on the Pi and your phone (free, https://tailscale.com).
@@ -82,4 +86,5 @@ By default the bot says nothing in Discord. Set `BOT_REPLIES=true` in `.env` for
 - **Overview**: total honey, time macroed (estimated: 1h per hourly report), sessions (a new one
   starts when the session timer resets), balloons, honey/hour, macro status (running if a report arrived in the last 75 min), latest nectars/planters/buffs.
 - **My Analytics**: the same totals for All time / 24h / 7d / 30d, activity split, average nectar levels, items and fruits gained, trips per field, buff averages.
+- **Live activity / Polar Bear quests**: every macro status line (travelling, gathering, killing bugs, resets, converting...) is saved. "Travelling To: Submit Polar Bear Quest" counts as a quest submitted. Time between events is attributed to what you were doing (gathering, polar bear quest, converting, travelling, killing bugs).
 - **Graphs**: hourly honey (page back through time), activity minutes, nectar levels, buffs over time, items per day, and the macro's own chart image.

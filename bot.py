@@ -14,7 +14,7 @@ from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 from web import build_app
-from report_parser import embed_image_url, parse_balloon_convert, is_hourly_report, is_item_report, parse_item_report, parse_report
+from report_parser import parse_event, embed_image_url, parse_balloon_convert, is_hourly_report, is_item_report, parse_item_report, parse_report
 
 load_dotenv()
 TOKEN = os.environ["DISCORD_TOKEN"]
@@ -32,6 +32,7 @@ DB_PATH = os.getenv("DB_PATH", "beeswarm.db")
 BOT_REPLIES = os.getenv("BOT_REPLIES", "false").lower() in ("1", "true", "yes")
 WEB_PORT = int(os.getenv("WEB_PORT", "8080"))
 DASHBOARD_PASSWORD = os.getenv("DASHBOARD_PASSWORD") or None
+ROLLING_HOURS = int(os.getenv("ROLLING_HOURS", "24"))  # keep only this many hours of data (0 = keep everything)
 AGENT_KEY = os.getenv("AGENT_KEY") or None  # lets the Windows screen reader post data
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -61,6 +62,11 @@ CREATE TABLE IF NOT EXISTS ocr_samples (
   id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL,
   honey REAL, pollen REAL, buffs TEXT          -- JSON {buff name: count}
 );
+CREATE TABLE IF NOT EXISTS events (
+  message_id INTEGER PRIMARY KEY, received_at TEXT NOT NULL,
+  kind TEXT, detail TEXT, field TEXT, polar INTEGER, raw TEXT
+);
+CREATE INDEX IF NOT EXISTS events_time ON events (received_at);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
 """)
 
@@ -121,6 +127,12 @@ async def handle_message(message: discord.Message):
         return
     for embed in message.embeds:
         d = embed.to_dict()
+        ev = parse_event(d)
+        if ev:  # every macro status line becomes a timeline event
+            db.execute("INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?,?)",
+                       (message.id, message.created_at.astimezone(timezone.utc).isoformat(), ev["kind"],
+                        ev["detail"], ev["field"], int(ev["polar"]), ev["raw"]))
+            db.commit()
         if is_item_report(d):
             ir = parse_item_report(d)
             if ir:
@@ -176,6 +188,24 @@ async def check_alerts(r):
 web_runner = None
 
 
+def prune_old():
+    """Rolling window: delete everything older than ROLLING_HOURS."""
+    if not ROLLING_HOURS:
+        return
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=ROLLING_HOURS)).isoformat()
+    n = 0
+    for table in ("reports", "items", "converts", "ocr_samples", "events"):
+        n += db.execute(f"DELETE FROM {table} WHERE received_at < ?", (cutoff,)).rowcount
+    db.commit()
+    if n:
+        log.info("Rolling window: removed %d rows older than %dh", n, ROLLING_HOURS)
+
+
+@tasks.loop(hours=1)
+async def prune_task():
+    prune_old()
+
+
 @bot.event
 async def on_ready():
     log.info("Logged in as %s", bot.user)
@@ -185,6 +215,8 @@ async def on_ready():
         await web_runner.setup()
         await web.TCPSite(web_runner, "0.0.0.0", WEB_PORT).start()
         log.info("Dashboard running on port %d", WEB_PORT)
+    if not prune_task.is_running():
+        prune_task.start()
     if not downtime_check.is_running():
         downtime_check.start()
     if not daily_summary.is_running():

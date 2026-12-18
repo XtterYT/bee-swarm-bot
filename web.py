@@ -36,6 +36,42 @@ def split_sessions(rows):
     return out
 
 
+CAT_OF = {"travel": "travelling", "gather_start": "gathering", "gather_progress": "gathering",
+          "converting": "converting"}
+CATS = ("gathering", "polar", "converting", "travelling", "combat", "other")
+
+
+def activity_segments(evs, cap=1200):
+    """Turn the event stream into (start, seconds, category). Each categorised event lasts until the next
+    categorised event (max `cap` s, so macro downtime is not counted)."""
+    marks, polar = [], False
+    for e in evs:
+        k = e["kind"]
+        if k in ("travel_polar", "polar_submit"):
+            polar, cat = True, "polar"
+        elif k in CAT_OF:
+            polar, cat = False, CAT_OF[k]
+        elif k in ("kill_start", "kill_done", "no_bugs"):
+            cat = "polar" if polar else "combat"
+        elif k == "reset":
+            cat = "polar" if polar else "other"
+        elif k == "convert_done":
+            polar, cat = False, "travelling"
+        else:
+            continue  # buff / backpack / gather_done lines do not change what you are doing
+        marks.append((_iso(e["received_at"]), cat))
+    out = []
+    for (t, cat), nxt in zip(marks, marks[1:] + [None]):
+        secs = min(cap, (nxt[0] - t).total_seconds()) if nxt else 0
+        if secs > 0:
+            out.append((t, secs, cat))
+    return out
+
+
+def hour_floor(dt):
+    return dt.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
 def build_app(db, downtime_min=75, password=None, agent_key=None):
     def rows_since(table, days, order="received_at"):
         return db.execute(f"SELECT * FROM {table} WHERE received_at>=? ORDER BY {order}", (_since(days),)).fetchall()
@@ -106,9 +142,27 @@ def build_app(db, downtime_min=75, password=None, agent_key=None):
                 "buffs": _j(r["buffs"]), "image_url": r["image_url"], "session_s": r["session_seconds"],
                 "session_current": r["session_current"]}
 
+    def events_between(start, end):
+        return db.execute("SELECT * FROM events WHERE received_at>? AND received_at<=? ORDER BY received_at",
+                          (start, end)).fetchall()
+
+    def polar_info(start, end):
+        rows = db.execute("SELECT received_at FROM events WHERE kind='polar_submit' AND received_at>? AND received_at<=? "
+                          "ORDER BY received_at", (start, end)).fetchall()
+        return [r["received_at"] for r in rows]
+
     async def api_overview(request):
         d = core_stats(0)
+        end = datetime.now(timezone.utc)
+        evs = events_between((end - timedelta(hours=48)).isoformat(), end.isoformat())
+        totals = {c: 0 for c in CATS}
+        for _, secs, cat in activity_segments(evs):
+            totals[cat] += secs
+        recent = db.execute("SELECT received_at, kind, raw, polar FROM events ORDER BY received_at DESC LIMIT 14").fetchall()
+        polar = polar_info("0", end.isoformat())
         return web.json_response({"account": account_status(), "stats": d, "latest": latest(),
+                                  "event_activity_s": totals, "recent_events": [dict(r) for r in recent],
+                                  "polar": {"count": len(polar), "last": polar[-1] if polar else None},
                                   **items_stats(0)})
 
     async def api_analytics(request):
@@ -140,6 +194,27 @@ def build_app(db, downtime_min=75, password=None, agent_key=None):
         pts = [{"t": r["received_at"], "honey": r["honey_earned"], "gathering": r["gathering_s"],
                 "converting": r["converting_s"], "travelling": r["travelling_s"], "planter": r["planter_s"],
                 "nectars": _j(r["nectars"]), "buffs": _j(r["buffs"]), "planters": _j(r["planters"])} for r in rows]
+        evs = events_between(start_dt.isoformat(), end_dt.isoformat())
+        hours_list, h = [], hour_floor(start_dt)
+        while h <= end_dt:
+            hours_list.append(h)
+            h += timedelta(hours=1)
+        tl = {h: {c: 0.0 for c in CATS} for h in hours_list}
+        for t, secs, cat in activity_segments(evs):
+            while secs > 0:  # split a segment that crosses an hour boundary
+                hf = hour_floor(t)
+                part = min(secs, (hf + timedelta(hours=1) - t).total_seconds())
+                if hf in tl:
+                    tl[hf][cat] += part / 60
+                t, secs = t + timedelta(seconds=part), secs - part
+        timeline = [{"t": h.isoformat(), **{c: round(v, 2) for c, v in tl[h].items()}} for h in hours_list]
+        polar_times = polar_info(start_dt.isoformat(), end_dt.isoformat())
+        pb = {h: 0 for h in hours_list}
+        for t in polar_times:
+            k = hour_floor(_iso(t))
+            if k in pb:
+                pb[k] += 1
+        polar_hourly = [{"t": h.isoformat(), "n": n} for h, n in pb.items()]
         daily = db.execute("""SELECT substr(received_at,1,10) d, SUM(gain) g FROM items
                               WHERE received_at>? AND received_at<=? GROUP BY d ORDER BY d""",
                            (start_dt.isoformat(), end_dt.isoformat())).fetchall()
@@ -147,6 +222,7 @@ def build_app(db, downtime_min=75, password=None, agent_key=None):
                          (start_dt.isoformat(), end_dt.isoformat())).fetchall()
         ocr = [{"t": r["t"], "honey": r["honey"], "pollen": r["pollen"], "buffs": _j(r["buffs"])} for r in ocr]
         return web.json_response({"start": start_dt.isoformat(), "end": end_dt.isoformat(), "points": pts, "ocr": ocr,
+                                  "timeline": timeline, "polar_times": polar_times, "polar_hourly": polar_hourly,
                                   "latest": latest(), "items_daily": [dict(r) for r in daily]})
 
     async def api_ingest(request):
