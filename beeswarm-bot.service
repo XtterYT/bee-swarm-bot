@@ -1,0 +1,15 @@
+[Unit]
+Description=Beeswarm Discord report bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Change "pi" and the folder if yours are different
+User=pi
+WorkingDirectory=/home/pi/beeswarm-bot
+ExecStart=/home/pi/beeswarm-bot/venv/bin/python bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
