@@ -22,6 +22,11 @@ saves each one to a SQLite database, and:
 In Discord: Settings > Advanced > turn on **Developer Mode**. Then right-click the
 channel where the macro posts > **Copy Channel ID**.
 
+Want a separate channel for bot commands? Copy its ID the same way and set
+`COMMAND_CHANNEL_ID` in `.env`. Commands (`!status`, `!summary`, `!export`) only work there,
+and alerts and the daily summary are posted there too unless you set `ALERT_CHANNEL_ID`.
+The bot needs View Channel, Send Messages and Attach Files permission in that channel.
+
 ## 3. Install on the Raspberry Pi
 Copy this folder to the Pi (e.g. `/home/pi/beeswarm-bot`), then:
 ```bash
